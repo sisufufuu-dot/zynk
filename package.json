@@ -1,0 +1,52 @@
+{
+  "name": "peniscrunsher",
+  "productName": "PenisCrunsher",
+  "version": "1.0.0",
+  "description": "PenisCrunsher – Chat, Sprachchat und 1080p/60 Streaming direkt von PC zu PC. powered by xu",
+  "author": "xu",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "peerjs": "1.5.4"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.xu.peniscrunsher",
+    "productName": "PenisCrunsher",
+    "copyright": "powered by xu",
+    "files": [
+      "**/*",
+      "!dist{,/**/*}",
+      "!.github{,/**/*}",
+      "!README.md"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "PenisCrunsher",
+      "artifactName": "PenisCrunsher-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "PenisCrunsher-Portable-${version}.exe"
+    }
+  }
+}

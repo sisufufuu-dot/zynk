@@ -1,0 +1,25 @@
+// Sichere Brücke zwischen Oberfläche und Hauptprozess
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  loadAll: () => ipcRenderer.sendSync('store-load-all'),
+  save: (key, value) => ipcRenderer.send('store-save', key, value),
+
+  getSources: () => ipcRenderer.invoke('get-sources'),
+  pickSource: (id, audio) => ipcRenderer.invoke('pick-source', id, audio),
+
+  overlayUpdate: (data) => ipcRenderer.send('overlay-update', data),
+  overlayToast: (data) => ipcRenderer.send('overlay-toast', data),
+  overlayConfig: (cfg) => ipcRenderer.send('overlay-config', cfg),
+
+  notify: (n) => ipcRenderer.send('notify', n),
+  flash: () => ipcRenderer.send('flash'),
+  openExternal: (url) => ipcRenderer.send('open-external', url),
+  version: () => ipcRenderer.invoke('app-version'),
+
+  on: (channel, fn) => {
+    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config'];
+    if (!ok.includes(channel)) return;
+    ipcRenderer.on(channel, (_e, data) => fn(data));
+  }
+});
