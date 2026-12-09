@@ -1,9 +1,9 @@
-# PenisCrunsher
+# Zynk
 
-**Chat, Sprachchat und Bildschirm-Streams in 1080p mit 60 FPS, direkt von PC zu PC.** powered by xu
+**Chat, Sprachchat und Bildschirm-Streams in 1080p mit 60 FPS, direkt von PC zu PC.** powered by Siad & Anton
 
 ## Funktionen
-- **Freunde** per Freundescode (`pcx-…`), Anfragen annehmen/ablehnen, Online-Status
+- **Freunde** per Freundescode (`zynk-…`), Anfragen annehmen/ablehnen, Online-Status
 - **Direktnachrichten** mit Bildern (auch Einfügen mit Strg+V oder Drag & Drop), **fett**, *kursiv*, `Code`, Links
 - **Server** mit Text- und Sprachkanälen, Icon, Freunde einladen
 - **Sprachchat** mit Sprecher-Erkennung, Stumm/Ton aus, Lautstärke pro Person, Echo- und Rauschunterdrückung
@@ -26,12 +26,12 @@ Wenn eine direkte Verbindung nicht klappt (strenge Router), wird über einen TUR
 
 - Nachrichten an Freunde, die offline sind, werden zugestellt, **sobald ihr beide gleichzeitig online seid**.
 - 1080p60 braucht ca. **10 Mbit/s Upload pro Zuschauer**. Ausgelegt für bis zu ca. 5 Leute.
-- Alle Daten liegen lokal unter `%APPDATA%\PenisCrunsher\data`.
+- Alle Daten liegen lokal unter `%APPDATA%\Zynk\data`.
 
 ## Die .exe bekommen
 Bei jedem Push auf `main` baut GitHub automatisch:
 - **Actions** → letzter Lauf → *Artifacts*, oder
-- **Releases** → `PenisCrunsher-Setup-1.0.0.exe` (Installer) bzw. `PenisCrunsher-Portable-1.0.0.exe`
+- **Releases** → `Zynk-Setup-1.0.0.exe` (Installer) bzw. `Zynk-Portable-1.0.0.exe`
 
 Für ein Update: in `package.json` die `version` erhöhen (z. B. 1.0.1) und pushen.
 

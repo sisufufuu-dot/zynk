@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('api', {
 
   overlayUpdate: (data) => ipcRenderer.send('overlay-update', data),
   overlayToast: (data) => ipcRenderer.send('overlay-toast', data),
+  overlayStats: (data) => ipcRenderer.send('overlay-stats', data),
+  overlayLevels: (data) => ipcRenderer.send('overlay-levels', data),
   overlayConfig: (cfg) => ipcRenderer.send('overlay-config', cfg),
 
   notify: (n) => ipcRenderer.send('notify', n),
@@ -18,7 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   version: () => ipcRenderer.invoke('app-version'),
 
   on: (channel, fn) => {
-    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config'];
+    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config', 'overlay-stats', 'overlay-levels'];
     if (!ok.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => fn(data));
   }

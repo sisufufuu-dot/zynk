@@ -1,9 +1,9 @@
 {
-  "name": "peniscrunsher",
-  "productName": "PenisCrunsher",
-  "version": "1.0.0",
-  "description": "PenisCrunsher – Chat, Sprachchat und 1080p/60 Streaming direkt von PC zu PC. powered by xu",
-  "author": "xu",
+  "name": "zynk",
+  "productName": "Zynk",
+  "version": "2.0.0",
+  "description": "Zynk – Chat, Sprachchat und 1080p/60 Streaming direkt von PC zu PC. powered by Siad & Anton",
+  "author": "Siad & Anton",
   "license": "UNLICENSED",
   "main": "main.js",
   "scripts": {
@@ -18,9 +18,9 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.xu.peniscrunsher",
-    "productName": "PenisCrunsher",
-    "copyright": "powered by xu",
+    "appId": "com.siadanton.zynk",
+    "productName": "Zynk",
+    "copyright": "powered by Siad & Anton",
     "files": [
       "**/*",
       "!dist{,/**/*}",
@@ -42,11 +42,11 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "PenisCrunsher",
-      "artifactName": "PenisCrunsher-Setup-${version}.exe"
+      "shortcutName": "Zynk",
+      "artifactName": "Zynk-Setup-${version}.exe"
     },
     "portable": {
-      "artifactName": "PenisCrunsher-Portable-${version}.exe"
+      "artifactName": "Zynk-Portable-${version}.exe"
     }
   }
 }

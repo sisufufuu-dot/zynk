@@ -1,5 +1,5 @@
-// PenisCrunsher – Hauptprozess (Fenster, Overlay, Bildschirmaufnahme, Speicher)
-// powered by xu
+// Zynk – Hauptprozess (Fenster, Overlay, Bildschirmaufnahme, Speicher)
+// powered by Siad & Anton
 const {
   app, BrowserWindow, ipcMain, desktopCapturer, session, globalShortcut,
   screen, Notification, shell, Menu, nativeImage
@@ -13,7 +13,7 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('force_high_performance_gpu');
 
-app.setAppUserModelId('com.xu.peniscrunsher');
+app.setAppUserModelId('com.siadanton.zynk');
 
 // Nur eine Instanz (sonst kollidiert die Freundes-ID)
 if (!app.requestSingleInstanceLock()) {
@@ -24,7 +24,7 @@ const ICON = path.join(__dirname, 'build', 'icon.png');
 let win = null;
 let overlay = null;
 let overlayEnabled = true;
-let overlayCfg = { enabled: true, position: 'top-left', toasts: true, opacity: 1 };
+let overlayCfg = { enabled: true, position: 'top-left', toasts: true, opacity: 1, size: 'm' };
 let pickedSource = { id: null, audio: false };
 
 // ---------- Speicher (JSON-Dateien im Benutzerordner) ----------
@@ -84,11 +84,11 @@ function createWindow() {
     minWidth: 960,
     minHeight: 620,
     show: false,
-    backgroundColor: '#09090f',
-    title: 'PenisCrunsher',
+    backgroundColor: '#050506',
+    title: 'Zynk',
     icon: ICON,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#09090f', symbolColor: '#b9b9cc', height: 36 },
+    titleBarOverlay: { color: '#00000000', symbolColor: '#d6d6dc', height: 36 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -169,6 +169,8 @@ function setOverlayVisible(v) {
 }
 
 ipcMain.on('overlay-update', (_e, data) => sendOverlay('overlay-update', data));
+ipcMain.on('overlay-stats', (_e, data) => sendOverlay('overlay-stats', data));
+ipcMain.on('overlay-levels', (_e, data) => { if (overlay && !overlay.isDestroyed() && overlay.isVisible()) sendOverlay('overlay-levels', data); });
 ipcMain.on('overlay-toast', (_e, data) => { if (overlayCfg.toasts) sendOverlay('overlay-toast', data); });
 ipcMain.on('overlay-config', (_e, cfg) => {
   overlayCfg = Object.assign(overlayCfg, cfg || {});
@@ -184,7 +186,7 @@ ipcMain.handle('get-sources', async () => {
     fetchWindowIcons: true
   });
   return sources
-    .filter((s) => s.name !== 'PenisCrunsher Overlay')
+    .filter((s) => s.name !== 'Zynk Overlay')
     .map((s) => ({
       id: s.id,
       name: s.name,
