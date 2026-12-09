@@ -1,6 +1,6 @@
-/* PenisCrunsher – App-Logik
+/* Zynk – App-Logik
  * Chat, Freunde, Server, Sprachchat und Bildschirmübertragung direkt von PC zu PC (WebRTC).
- * powered by xu
+ * powered by Siad & Anton
  */
 'use strict';
 
@@ -20,7 +20,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function hashColor(s) {
   let h = 0;
   for (const ch of String(s || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  const palette = ['#ff3d7f', '#8b5cf6', '#22d3ee', '#f59e0b', '#10b981', '#f43f5e', '#6366f1', '#ec4899', '#14b8a6'];
+  const palette = ['#3a3a40', '#4a4a52', '#2e2e34', '#55555e', '#404047', '#34343a', '#5e5e66', '#46464d', '#38383e'];
   return palette[h % palette.length];
 }
 
@@ -51,6 +51,31 @@ function durStr(ms) {
   const s = Math.floor(ms / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(r).padStart(2, '0');
+}
+
+// ---------- Bild-Cache: data:-URLs werden einmal in Blob-URLs umgewandelt (viel schneller im DOM) ----------
+const blobCache = new Map();
+function imgURL(d) {
+  if (!d || typeof d !== 'string') return '';
+  if (!d.startsWith('data:')) return d;
+  let u = blobCache.get(d);
+  if (u) return u;
+  try {
+    const comma = d.indexOf(',');
+    const mime = /data:([^;,]+)/.exec(d)[1];
+    const bin = atob(d.slice(comma + 1));
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    u = URL.createObjectURL(new Blob([arr], { type: mime }));
+  } catch (_) { u = d; }
+  blobCache.set(d, u);
+  return u;
+}
+function hashStr(str) {
+  let h = 2166136261 >>> 0;
+  const step = Math.max(1, Math.floor(str.length / 4000));
+  for (let i = 0; i < str.length; i += step) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return (h >>> 0).toString(36) + '.' + str.length.toString(36);
 }
 
 // ---------- Icons ----------
@@ -86,8 +111,12 @@ const ICON_PATHS = {
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>',
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
-  signal: '<path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"/>'
+  signal: '<path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"/>',
+  palette: '<circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2a10 10 0 0 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A5.7 5.7 0 0 0 22 9.7C22 5.4 17.5 2 12 2z"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  play: '<path d="M6 4l14 8-14 8z"/>'
 };
+const LOGO = (size = 20) => `<svg width="${size}" height="${size}" viewBox="0 0 64 64"><defs><linearGradient id="zgz${size}" x1="0" y1="0" x2=".4" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#cdcdd4"/><stop offset=".7" stop-color="#8c8c96"/><stop offset="1" stop-color="#ececf0"/></linearGradient><linearGradient id="zgr${size}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7a7a82"/><stop offset=".5" stop-color="#28282e"/><stop offset="1" stop-color="#96969e"/></linearGradient></defs><rect x="2.5" y="2.5" width="59" height="59" rx="16" fill="#0d0d10" stroke="url(#zgr${size})" stroke-width="2"/><path d="M17.5 15.3h30v6L29.5 33.3h12L23.5 50.3l4-12h-11v-5l17-12h-16z" fill="url(#zgz${size})"/></svg>`;
 const I = (name, size = 20) => `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name] || ''}</svg>`;
 
 // =====================================================================
@@ -113,7 +142,8 @@ let outbox = load('outbox', []);       // noch nicht bestätigte Nachrichten
 let settings = Object.assign({
   sounds: true, notify: true, micId: '', outId: '', echo: true, noise: true,
   quality: '1080p60', hint: 'motion', shareAudio: true,
-  overlay: true, overlayPos: 'top-left', overlayToasts: true, threshold: 0.035
+  overlay: true, overlayPos: 'top-left', overlayToasts: true, overlaySize: 'm', overlayOpacity: 1, threshold: 0.035,
+  msgSound: 'zynk', ringtone: 'zynk', bg: 'stars', bgDim: 0.2, bgBlur: 0, bgAnim: true
 }, load('settings', {}));
 
 const STATUS = {
@@ -163,15 +193,107 @@ function tone(freqs, dur = 0.12, type = 'sine', vol = 0.15, gap = 0.09) {
     t += gap;
   }
 }
+// Effekt-Bus: Kompressor + leichtes Echo für einen satten Klang
+let fxBus = null;
+function bus() {
+  const ctx = ac();
+  if (fxBus) return fxBus;
+  const out = ctx.createGain();
+  out.gain.value = 0.9;
+  const comp = ctx.createDynamicsCompressor();
+  const delay = ctx.createDelay(1);
+  delay.delayTime.value = 0.19;
+  const fb = ctx.createGain();
+  fb.gain.value = 0.26;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 3000;
+  const wet = ctx.createGain();
+  wet.gain.value = 0.3;
+  out.connect(comp);
+  out.connect(delay);
+  delay.connect(lp);
+  lp.connect(fb);
+  fb.connect(delay);
+  lp.connect(wet);
+  wet.connect(comp);
+  comp.connect(ctx.destination);
+  fxBus = out;
+  return out;
+}
+function bell(f, t, d = 1.2, vol = 0.12, ratio = 3.5, idx = 2.2) {
+  const ctx = ac();
+  const car = ctx.createOscillator(), mod = ctx.createOscillator(), mg = ctx.createGain(), g = ctx.createGain();
+  car.frequency.value = f;
+  mod.frequency.value = f * ratio;
+  mg.gain.setValueAtTime(f * idx, t);
+  mg.gain.exponentialRampToValueAtTime(Math.max(1, f * 0.05), t + d);
+  mod.connect(mg).connect(car.frequency);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  car.connect(g).connect(bus());
+  car.start(t); mod.start(t);
+  car.stop(t + d + 0.05); mod.stop(t + d + 0.05);
+}
+function blip(f, t, d = 0.15, vol = 0.12, type = 'sine', f2 = null) {
+  const ctx = ac();
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d * 0.8);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  o.connect(g).connect(bus());
+  o.start(t);
+  o.stop(t + d + 0.03);
+}
+function padChord(freqs, t, d, vol) {
+  const ctx = ac();
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 1400;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.25);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  lp.connect(g).connect(bus());
+  for (const f of freqs) for (const det of [-7, 7]) {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = f;
+    o.detune.value = det;
+    o.connect(lp);
+    o.start(t);
+    o.stop(t + d + 0.05);
+  }
+}
+const MSG_SOUNDS = {
+  zynk: { label: 'Zynk', play: (t) => { blip(1318, t, 0.08, 0.08, 'triangle'); bell(1760, t + 0.07, 0.55, 0.07, 2, 1.2); } },
+  pop: { label: 'Pop', play: (t) => blip(880, t, 0.12, 0.18, 'sine', 360) },
+  glas: { label: 'Glas', play: (t) => { bell(2093, t, 0.9, 0.07, 3.01, 1.5); bell(2637, t + 0.05, 0.8, 0.05, 3.01, 1.2); } },
+  blubb: { label: 'Blubb', play: (t) => { blip(300, t, 0.1, 0.15, 'sine', 900); blip(420, t + 0.09, 0.1, 0.12, 'sine', 1200); } },
+  ding: { label: 'Ding', play: (t) => bell(1046, t, 1.1, 0.1, 1.41, 2) },
+  soft: { label: 'Sanft', play: (t) => { blip(660, t, 0.3, 0.07); blip(990, t + 0.07, 0.35, 0.05); } },
+  off: { label: 'Aus', play: () => {} }
+};
+const RINGTONES = {
+  zynk: { label: 'Zynk', play: (t) => [659, 784, 988, 1319, 988, 1319].forEach((f, i) => bell(f, t + i * 0.13, 0.7, 0.085, 2, 1.4)) },
+  night: { label: 'Nachthimmel', play: (t) => { padChord([220, 277, 330], t, 1.7, 0.035); [880, 1109, 1319, 1760].forEach((f, i) => bell(f, t + 0.1 + i * 0.18, 1.0, 0.06, 3.5, 1.5)); } },
+  pulse: { label: 'Puls', play: (t) => { for (let i = 0; i < 4; i++) blip(523, t + i * 0.15, 0.1, 0.09, 'square'); blip(784, t + 0.7, 0.35, 0.08, 'triangle'); } },
+  chill: { label: 'Chill', play: (t) => [523, 659, 784, 659].forEach((f, i) => { bell(f, t + i * 0.28, 1.2, 0.07, 1, 0.6); }) },
+  classic: { label: 'Klassisch', play: (t) => { for (let k = 0; k < 2; k++) for (let i = 0; i < 9; i++) blip(i % 2 ? 480 : 620, t + k * 0.55 + i * 0.045, 0.05, 0.08); } }
+};
 const SFX = {
-  msg: () => tone([880, 1318], 0.14, 'sine', 0.1, 0.07),
-  join: () => tone([523, 784], 0.18, 'triangle', 0.13, 0.1),
-  leave: () => tone([784, 494], 0.18, 'triangle', 0.13, 0.1),
-  mute: () => tone([392], 0.07, 'square', 0.04),
-  unmute: () => tone([587], 0.07, 'square', 0.04),
-  ring: () => tone([659, 830, 659, 830], 0.2, 'sine', 0.13, 0.22),
-  req: () => tone([660, 990, 1320], 0.12, 'sine', 0.1, 0.08),
-  live: () => tone([440, 660, 880], 0.1, 'sawtooth', 0.05, 0.06)
+  msg: () => (MSG_SOUNDS[settings.msgSound] || MSG_SOUNDS.zynk).play(ac().currentTime + 0.02),
+  ring: () => (RINGTONES[settings.ringtone] || RINGTONES.zynk).play(ac().currentTime + 0.02),
+  join: () => { const t = ac().currentTime + 0.02; bell(659, t, 0.5, 0.07, 2, 1); bell(988, t + 0.09, 0.6, 0.07, 2, 1); },
+  leave: () => { const t = ac().currentTime + 0.02; bell(988, t, 0.5, 0.07, 2, 1); bell(587, t + 0.09, 0.6, 0.07, 2, 1); },
+  mute: () => blip(520, ac().currentTime + 0.01, 0.07, 0.06, 'triangle', 380),
+  unmute: () => blip(420, ac().currentTime + 0.01, 0.07, 0.06, 'triangle', 640),
+  req: () => { const t = ac().currentTime + 0.02; [784, 988, 1319].forEach((f, i) => bell(f, t + i * 0.08, 0.6, 0.06, 2, 1.2)); },
+  live: () => { const t = ac().currentTime + 0.02; [440, 660, 880].forEach((f, i) => blip(f, t + i * 0.06, 0.12, 0.06, 'sawtooth')); }
 };
 function sfx(n, force) {
   if (!force && (!settings.sounds || me.status === 'dnd')) return;
@@ -202,7 +324,18 @@ function setNet(state, msg = '') {
 function startPeer() {
   if (!PeerCtor) { setNet('error', 'PeerJS nicht geladen'); return; }
   setNet('reconnecting');
-  peer = new PeerCtor(me.id, { debug: 1 });
+  peer = new PeerCtor(me.id, {
+    debug: 1,
+    pingInterval: 4000,
+    config: {
+      iceServers: [
+        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+      ],
+      iceCandidatePoolSize: 4
+    }
+  });
   peer.on('open', () => { setNet('online'); connectAll(); renderAll(); });
   peer.on('connection', (c) => setupConn(c));
   peer.on('call', onIncomingCall);
@@ -255,17 +388,17 @@ function statusOf(id) {
 function send(id, msg) {
   const c = getConn(id);
   if (!c) return false;
-  try { c.send(msg); return true; } catch (e) { console.warn('Senden fehlgeschlagen', e); return false; }
+  try { rawSend(c, msg); return true; } catch (e) { console.warn('Senden fehlgeschlagen', e); return false; }
 }
 
 function connectTo(id) {
-  if (!peer || !peer.open || id === me.id || !/^pcx-[a-z0-9]{6,24}$/.test(id)) return;
+  if (!peer || !peer.open || id === me.id || !/^zynk-[a-z0-9]{6,24}$/.test(id)) return;
   if (getConn(id)) return;
   const t = connecting.get(id);
-  if (t && Date.now() - t < 15000) return;
+  if (t && Date.now() - t < 9000) return;
   connecting.set(id, Date.now());
   try {
-    const c = peer.connect(id, { reliable: true, serialization: 'json' });
+    const c = peer.connect(id, { reliable: true, serialization: 'json', metadata: { from: me.id } });
     if (c) setupConn(c);
   } catch (e) { console.warn(e); }
 }
@@ -279,35 +412,140 @@ function wantedPeers() {
 }
 function connectAll() { for (const id of wantedPeers()) connectTo(id); }
 
+// ---------- Verbindung: Warteschlange, Aufteilen großer Daten, Heartbeat ----------
+const chunkBuf = new Map();
+const peerRTT = new Map();
+function connInit(c) { return (c.metadata && c.metadata.from) || null; }
+
+function enqueue(c, obj, lo) {
+  if (!c._hi) { c._hi = []; c._lo = []; }
+  (lo ? c._lo : c._hi).push(obj);
+  pump(c);
+}
+function pump(c) {
+  if (c._pumping) return;
+  c._pumping = true;
+  const step = () => {
+    if (!c.open) { c._pumping = false; return; }
+    const dc = c.dataChannel;
+    let n = 0;
+    while ((c._hi.length || c._lo.length) && (!dc || dc.bufferedAmount < 256 * 1024) && n < 40) {
+      const o = c._hi.length ? c._hi.shift() : c._lo.shift();
+      try { c.send(o); } catch (e) { console.warn('Senden', e); }
+      n++;
+    }
+    if (c._hi.length || c._lo.length) setTimeout(step, 15);
+    else c._pumping = false;
+  };
+  step();
+}
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+function toB64(str) {
+  const bytes = enc.encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function fromB64(b) {
+  const bin = atob(b);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return dec.decode(arr);
+}
+// PeerJS verwirft im JSON-Modus alles über ~16 KB -> große Nachrichten werden in Stücke geteilt
+function rawSend(c, obj) {
+  const str = JSON.stringify(obj);
+  if (str.length * 3 < 15000 || enc.encode(str).length < 15000) { enqueue(c, obj, false); return; }
+  const b = toB64(str);
+  const id = uid();
+  const n = Math.ceil(b.length / 12000);
+  for (let i = 0; i < n; i++) enqueue(c, { t: 'chunk', id, i, n, d: b.slice(i * 12000, (i + 1) * 12000) }, true);
+}
+function onChunk(from, m) {
+  if (typeof m.id !== 'string' || !(m.n > 0 && m.n <= 900) || !(m.i >= 0 && m.i < m.n) || typeof m.d !== 'string') return;
+  const k = from + '|' + m.id;
+  let b = chunkBuf.get(k);
+  if (!b) { b = { n: m.n, parts: new Array(m.n), got: 0, ts: Date.now() }; chunkBuf.set(k, b); }
+  if (b.parts[m.i] === undefined) { b.parts[m.i] = m.d; b.got++; }
+  if (b.got === b.n) {
+    chunkBuf.delete(k);
+    let obj;
+    try { obj = JSON.parse(fromB64(b.parts.join(''))); } catch (_) { return; }
+    if (obj && obj.t !== 'chunk') handle(from, obj);
+  }
+}
+setInterval(() => { const now = Date.now(); for (const [k, b] of chunkBuf) if (now - b.ts > 90000) chunkBuf.delete(k); }, 30000);
+
 function setupConn(c) {
   c.on('open', () => {
     connecting.delete(c.peer);
+    c._last = Date.now();
     if (!connSets.has(c.peer)) connSets.set(c.peer, new Set());
-    const first = connSets.get(c.peer).size === 0;
-    connSets.get(c.peer).add(c);
+    const set = connSets.get(c.peer);
+    const others = Array.from(set).filter((x) => x.open && x !== c);
+    set.add(c);
+    // Doppelte Verbindungen aufräumen: die Verbindung der kleineren ID gewinnt
+    if (others.length) {
+      const winner = me.id < c.peer ? me.id : c.peer;
+      const all = [c, ...others];
+      const keep = all.find((x) => connInit(x) === winner) || c;
+      for (const x of all) if (x !== keep) setTimeout(() => { try { x.close(); } catch (_) {} }, 1500);
+    }
     try {
-      c.send({ t: 'hello', profile: publicProfile(), request: !!outgoing[c.peer], known: !!friends[c.peer] });
-      c.send({ t: 'pimg', avatar: me.avatar || null });
-      c.send({ t: 'pimg', banner: me.banner || null });
+      rawSend(c, { t: 'hello', profile: publicProfile(), request: !!outgoing[c.peer], known: !!friends[c.peer], iv: myImgVer() });
     } catch (_) {}
-    if (first) {
+    if (!others.length) {
       flushOutbox(c.peer);
       syncGroupsWith(c.peer);
       if (room && roomPeers(room.key).includes(c.peer)) send(c.peer, { t: 'call-join', room: room.key, state: myCallState() });
     }
     renderAll();
   });
-  c.on('data', (d) => { try { handle(c.peer, d); } catch (e) { console.error('Fehler bei Nachricht', e); } });
+  c.on('data', (d) => {
+    c._last = Date.now();
+    if (!d || typeof d !== 'object') return;
+    try {
+      if (d.t === 'ping') { enqueue(c, { t: 'pong', ts: d.ts }, false); return; }
+      if (d.t === 'pong') { if (typeof d.ts === 'number') peerRTT.set(c.peer, Date.now() - d.ts); return; }
+      if (d.t === 'chunk') { onChunk(c.peer, d); return; }
+      handle(c.peer, d);
+    } catch (e) { console.error('Fehler bei Nachricht', e); }
+  });
   c.on('close', () => {
     connecting.delete(c.peer);
     const set = connSets.get(c.peer);
     if (set) {
       set.delete(c);
-      if (!Array.from(set).some((x) => x.open)) { connSets.delete(c.peer); onPeerGone(c.peer); }
+      if (!Array.from(set).some((x) => x.open)) { connSets.delete(c.peer); onPeerGone(c.peer); setTimeout(() => connectTo(c.peer), 800); }
     }
     renderAll();
   });
   c.on('error', () => {});
+}
+
+// Heartbeat: tote Verbindungen schnell erkennen und neu aufbauen
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, set] of connSets) {
+    for (const c of set) {
+      if (!c.open) continue;
+      if (now - (c._last || now) > 15000) { try { c.close(); } catch (_) {} continue; }
+      enqueue(c, { t: 'ping', ts: now }, false);
+    }
+  }
+}, 4000);
+window.addEventListener('online', () => { if (peer && (peer.disconnected || peer.destroyed)) scheduleRestart(500); connectAll(); });
+
+let _imgVer = null, _imgVerKey = null;
+function myImgVer() {
+  const k = (me.avatar || '').length + ':' + (me.banner || '').length + ':' + (me.avatar || '').slice(-40) + (me.banner || '').slice(-40);
+  if (k !== _imgVerKey) { _imgVerKey = k; _imgVer = hashStr((me.avatar || '') + '|' + (me.banner || '')); }
+  return _imgVer;
+}
+function sendImages(id) {
+  send(id, { t: 'pimg', avatar: me.avatar || null, iv: myImgVer() });
+  send(id, { t: 'pimg', banner: me.banner || null, iv: myImgVer() });
 }
 
 function onPeerGone(id) {
@@ -333,38 +571,51 @@ function cleanProfile(p, from) {
     customStatus: str(p.customStatus, 80),
     status: ['online', 'idle', 'dnd', 'invisible'].includes(p.status) ? p.status : 'online',
     accent: isHex(p.accent) ? p.accent : hashColor(from),
-    bannerColor: isHex(p.bannerColor) ? p.bannerColor : '#2a2140',
+    bannerColor: isHex(p.bannerColor) ? p.bannerColor : '#1c1c20',
     since: typeof p.since === 'number' ? p.since : Date.now(),
     avatar: old.avatar || null,
     banner: old.banner || null
   };
 }
 function broadcastProfile() {
-  for (const id of connSets.keys()) {
-    send(id, { t: 'profile', profile: publicProfile() });
-  }
+  for (const id of connSets.keys()) send(id, { t: 'profile', profile: publicProfile(), iv: myImgVer() });
 }
-function broadcastImages() {
-  for (const id of connSets.keys()) {
-    send(id, { t: 'pimg', avatar: me.avatar || null });
-    send(id, { t: 'pimg', banner: me.banner || null });
-  }
-}
+function broadcastImages() { broadcastProfile(); }
 
 // ---------- Ausgangskorb (Nachrichten kommen an, sobald beide online sind) ----------
+function wire(p) {
+  if (p.imgRef) { const o = Object.assign({}, p, { img: load('img:' + p.imgRef, null) }); delete o.imgRef; return o; }
+  return p;
+}
 function queue(to, payload) {
   payload.ack = true;
   if (!payload.id) payload.id = uid();
-  outbox.push({ to, payload, ts: Date.now() });
+  if (typeof payload.img === 'string' && payload.img.startsWith('data:')) {
+    if (!DB['img:' + payload.id]) save('img:' + payload.id, payload.img);
+    delete payload.img;
+    payload.imgRef = payload.id;
+  }
+  const e = { to, payload, ts: Date.now(), sent: 0 };
+  outbox.push(e);
   save('outbox', outbox);
-  if (!send(to, payload)) connectTo(to);
+  if (send(to, wire(payload))) e.sent = Date.now();
+  else connectTo(to);
 }
+// Unbestätigte Nachrichten regelmäßig erneut senden (bis der Empfänger sie bestätigt)
+setInterval(() => {
+  const now = Date.now();
+  for (const e of outbox) {
+    if (now - (e.sent || 0) < 5000) continue;
+    if (isConnected(e.to)) { if (send(e.to, wire(e.payload))) e.sent = now; }
+    else connectTo(e.to);
+  }
+}, 2500);
 function flushOutbox(to) {
   const cutoff = Date.now() - 30 * 864e5;
   const before = outbox.length;
   outbox = outbox.filter((e) => e.ts > cutoff);
   if (outbox.length !== before) save('outbox', outbox);
-  for (const e of outbox) if (e.to === to) send(to, e.payload);
+  for (const e of outbox) if (e.to === to) { if (send(to, wire(e.payload))) e.sent = Date.now(); }
 }
 function onAck(from, id) {
   const before = outbox.length;
@@ -373,8 +624,12 @@ function onAck(from, id) {
   const key = 'dm:' + from;
   const arr = DB['chat:' + key];
   if (arr) {
-    const m = arr.find((x) => x.id === id);
-    if (m && m.pending) { m.pending = false; save('chat:' + key, arr); if (currentChatKey() === key) renderMessages(false); }
+    for (let i = arr.length - 1; i >= 0 && i >= arr.length - 400; i--) {
+      const m = arr[i];
+      if (m.id !== id) continue;
+      if (m.pending) { m.pending = false; save('chat:' + key, arr); chatVer[key] = (chatVer[key] || 0) + 1; if (currentChatKey() === key) renderMessages(false); }
+      break;
+    }
   }
 }
 
@@ -389,8 +644,11 @@ function handle(from, m) {
     case 'hello': {
       const p = cleanProfile(m.profile, from);
       if (!p) return;
+      p.iv = (people[from] && people[from].iv) || null;
       people[from] = p;
       save('people', people);
+      peopleVer++;
+      if (m.iv && m.iv !== p.iv) send(from, { t: 'get-img' });
       if (m.request && !friends[from]) {
         if (outgoing[from]) { makeFriend(from); send(from, { t: 'accept' }); }
         else if (!pending[from]) {
@@ -408,20 +666,29 @@ function handle(from, m) {
       renderAll();
       break;
     }
+    case 'get-img':
+      sendImages(from);
+      break;
     case 'profile': {
       const p = cleanProfile(m.profile, from);
       if (!p) return;
+      p.iv = (people[from] && people[from].iv) || null;
+      if (m.iv && m.iv !== p.iv) send(from, { t: 'get-img' });
       people[from] = p;
       save('people', people);
+      peopleVer++;
       renderAll();
-      syncOverlay();
+      syncOverlay(true);
       break;
     }
     case 'pimg': {
       if (!people[from]) return;
       if ('avatar' in m && (m.avatar === null || isImg(m.avatar, 220000))) people[from].avatar = m.avatar;
       if ('banner' in m && (m.banner === null || isImg(m.banner, 230000))) people[from].banner = m.banner;
+      if ('banner' in m && typeof m.iv === 'string') people[from].iv = m.iv.slice(0, 40);
       save('people', people);
+      peopleVer++;
+      syncOverlay(true);
       renderAll();
       break;
     }
@@ -488,13 +755,25 @@ function cleanMsg(m, from) {
 //  Chats & Nachrichten
 // =====================================================================
 function chatMsgs(key) { return DB['chat:' + key] || []; }
+function msgImg(m) {
+  if (!m.img) return null;
+  if (m.img === true) return load('img:' + m.id, null);
+  return m.img;
+}
 function pushMsg(key, msg) {
-  const arr = chatMsgs(key).slice();
+  const arr = chatMsgs(key);
   if (arr.some((x) => x.id === msg.id)) return false;
+  if (typeof msg.img === 'string' && msg.img.startsWith('data:')) {
+    save('img:' + msg.id, msg.img);
+    msg = Object.assign({}, msg, { img: true });
+  }
   arr.push(msg);
-  arr.sort((a, b) => a.ts - b.ts);
-  if (arr.length > 2000) arr.splice(0, arr.length - 2000);
+  if (arr.length > 1 && arr[arr.length - 2].ts > msg.ts) arr.sort((a, b) => a.ts - b.ts);
+  if (arr.length > 3000) {
+    for (const old of arr.splice(0, arr.length - 3000)) if (old.img === true) save('img:' + old.id, null);
+  }
   save('chat:' + key, arr);
+  chatVer[key] = (chatVer[key] || 0) + 1;
   return true;
 }
 function lastTs(key) { const a = chatMsgs(key); return a.length ? a[a.length - 1].ts : 0; }
@@ -546,6 +825,10 @@ function notify(title, body, icon, target) {
 }
 
 let pendingImg = null;
+const chatVer = {};
+let msgLimit = 150;
+let lastMsgSig = '';
+let peopleVer = 0;
 function sendChat() {
   const input = $('#input');
   if (!input) return;
@@ -588,7 +871,7 @@ function sendTyping() {
 // =====================================================================
 function addFriend(code) {
   code = String(code || '').trim().toLowerCase();
-  if (!/^pcx-[a-z0-9]{6,24}$/.test(code)) return toast('Ungültiger Freundescode. Er sieht so aus: pcx-xxxxxxxxxx', 'err');
+  if (!/^zynk-[a-z0-9]{6,24}$/.test(code)) return toast('Ungültiger Freundescode. Er sieht so aus: zynk-xxxxxxxxxx', 'err');
   if (code === me.id) return toast('Das ist dein eigener Code 😄', 'err');
   if (friends[code]) return toast('Ihr seid schon Freunde');
   if (pending[code]) { makeFriend(code); send(code, { t: 'accept' }); return; }
@@ -634,7 +917,7 @@ function channelOf(gid, cid) {
 }
 function cleanGroup(g) {
   if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !/^g[a-z0-9]+$/.test(g.id)) return null;
-  const members = Array.isArray(g.members) ? g.members.filter((x) => typeof x === 'string' && /^pcx-[a-z0-9]{6,24}$/.test(x)).slice(0, 50) : [];
+  const members = Array.isArray(g.members) ? g.members.filter((x) => typeof x === 'string' && /^zynk-[a-z0-9]{6,24}$/.test(x)).slice(0, 50) : [];
   const channels = Array.isArray(g.channels) ? g.channels
     .filter((c) => c && typeof c.id === 'string' && /^[cv][a-z0-9]+$/.test(c.id) && (c.type === 'text' || c.type === 'voice'))
     .slice(0, 40)
@@ -928,6 +1211,10 @@ function attachVoice(id, call, initiator) {
   if (m.voice && m.voice !== call) { const old = m.voice; m.voice = null; try { old.close(); } catch (_) {} }
   m.voice = call;
   m.voiceInit = initiator;
+  watchCall(call, () => m.voice === call && room && members.has(id), () => {
+    // Die kleinere ID baut den Sprachanruf neu auf
+    if (me.id < id) { try { call.close(); } catch (_) {} m.voice = null; callVoice(id); }
+  });
   call.on('stream', (s) => {
     m.stream = s;
     playAudio(id, s);
@@ -936,6 +1223,34 @@ function attachVoice(id, call, initiator) {
   });
   call.on('close', () => { if (m.voice === call) m.voice = null; });
   call.on('error', (e) => console.warn('Sprachverbindung', e));
+}
+
+// Überwacht eine Medienverbindung und baut sie neu auf, wenn sie abreißt
+function watchCall(call, stillValid, repair) {
+  let timer = null;
+  let tries = 0;
+  const hook = () => {
+    const pc = call.peerConnection;
+    if (!pc) return setTimeout(hook, 200);
+    const check = () => {
+      const st = pc.iceConnectionState;
+      if (st === 'connected' || st === 'completed') { tries = 0; clearTimeout(timer); timer = null; return; }
+      if ((st === 'failed' || st === 'disconnected') && !timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          const now = pc.iceConnectionState;
+          if ((now === 'failed' || now === 'disconnected') && stillValid() && tries < 6) { tries++; repair(); }
+        }, st === 'failed' ? 600 : 3500);
+      }
+    };
+    pc.addEventListener('iceconnectionstatechange', check);
+    // Falls die Verbindung gar nicht erst zustande kommt
+    setTimeout(() => {
+      const st = pc.iceConnectionState;
+      if ((st === 'new' || st === 'checking') && stillValid()) repair();
+    }, 15000);
+  };
+  hook();
 }
 
 function playAudio(id, s) {
@@ -1001,6 +1316,7 @@ function removeAnalyser(id) {
   if (a) { try { a.src.disconnect(); } catch (_) {} analysers.delete(id); }
   speaking.delete(id);
 }
+const levels = new Map();
 setInterval(() => {
   let changed = false;
   const now = Date.now();
@@ -1009,6 +1325,7 @@ setInterval(() => {
     let sum = 0;
     for (let i = 0; i < a.buf.length; i++) { const v = (a.buf[i] - 128) / 128; sum += v * v; }
     const rms = Math.sqrt(sum / a.buf.length);
+    levels.set(id, rms);
     let silenced = false;
     if (id === 'me') silenced = muted || deafened;
     else { const m = members.get(id); silenced = !m || m.state.muted; }
@@ -1021,8 +1338,8 @@ setInterval(() => {
       const id = el.dataset.speak === me.id ? 'me' : el.dataset.speak;
       el.classList.toggle('speaking', speaking.has(id));
     }
-    syncOverlay();
   }
+  if (room) sendOverlayLevels(levels);
 }, 80);
 
 // ---------- Bildschirmübertragung ----------
@@ -1089,6 +1406,7 @@ function startScreenTo(id) {
   if (!c) return;
   screenOut.set(id, c);
   tuneSenders(c, q);
+  watchCall(c, () => screenOut.get(id) === c && !!screenStream, () => startScreenTo(id));
   c.on('close', () => { if (screenOut.get(id) === c) screenOut.delete(id); });
   c.on('error', (e) => console.warn('Stream', e));
 }
@@ -1176,8 +1494,9 @@ setInterval(async () => {
   }
   for (const el of $$('[data-stat]')) { const v = streamStats.get(el.dataset.stat); if (v) el.textContent = v; }
   const vs = $('#voice-stat');
-  if (vs && room) vs.textContent = durStr(Date.now() - room.since) + (screenStream ? ' • ' + (streamStats.get('local') || QUALITIES[shareQuality].label) : '');
-  if (room && screenStream) syncOverlay();
+  const ping = avgPing();
+  if (vs && room) vs.textContent = durStr(Date.now() - room.since) + (ping != null ? ` • ${ping} ms` : '') + (screenStream ? ' • ' + (streamStats.get('local') || QUALITIES[shareQuality].label) : '');
+  if (room) sendOverlayStats();
 }, 1000);
 
 // ---------- Video-Elemente (bleiben beim Neuzeichnen erhalten) ----------
@@ -1231,26 +1550,56 @@ function stopRinging() {
 //  Overlay
 // =====================================================================
 let overlayTimer = null;
-function syncOverlay() {
+let overlaySig = '';
+function overlayMembers() {
+  const list = [{ id: me.id, me: true, ...myCallState() }];
+  for (const [id, m] of members) list.push({ id, me: false, ...m.state });
+  return list;
+}
+function syncOverlay(force) {
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
-    if (!room) { window.api.overlayUpdate({ room: null }); return; }
-    const list = [{ id: me.id, me: true, ...myCallState(), speaking: speaking.has('me') }];
-    for (const [id, m] of members) list.push({ id, me: false, ...m.state, speaking: speaking.has(id) });
-    window.api.overlayUpdate({
-      room: roomLabel(room.key),
-      since: room.since,
-      members: list.map((x) => {
-        const p = person(x.id);
-        return { name: p.name, avatar: p.avatar || null, accent: p.accent || hashColor(x.id), initials: initials(p.name), speaking: x.speaking, muted: x.muted, deaf: x.deaf, sharing: x.sharing, me: x.me };
-      }),
-      live: screenStream ? (streamStats.get('local') || QUALITIES[shareQuality].label) : null,
-      viewing: Array.from(screenIn.keys()).map(nameOf)
+    if (!room) {
+      if (overlaySig !== 'none') { overlaySig = 'none'; window.api.overlayUpdate({ room: null }); }
+      return;
+    }
+    const list = overlayMembers().map((x) => {
+      const p = person(x.id);
+      return { id: x.id, name: p.name, avatar: p.avatar || null, initials: initials(p.name), muted: x.muted, deaf: x.deaf, sharing: x.sharing, me: x.me };
     });
+    const sig = room.key + '|' + list.map((x) => [x.id, x.name, (x.avatar || '').length, x.muted, x.deaf, x.sharing].join(',')).join(';');
+    if (!force && sig === overlaySig) return;
+    overlaySig = sig;
+    window.api.overlayUpdate({ room: roomLabel(room.key), since: room.since, members: list });
+    sendOverlayStats();
   }, 30);
 }
+function avgPing() {
+  const v = Array.from(members.keys()).map((id) => peerRTT.get(id)).filter((x) => typeof x === 'number');
+  if (!v.length) return null;
+  return Math.round(v.reduce((a, b) => a + b, 0) / v.length);
+}
+function sendOverlayStats() {
+  if (!room) return;
+  const firstView = screenIn.keys().next().value;
+  window.api.overlayStats({
+    ping: avgPing(),
+    live: screenStream ? (streamStats.get('local') || QUALITIES[shareQuality].label) : null,
+    viewing: Array.from(screenIn.keys()).map(nameOf),
+    viewStat: firstView ? streamStats.get(firstView) || null : null
+  });
+}
+let lastLevelsSent = 0;
+function sendOverlayLevels(levels) {
+  if (!room || !settings.overlay) return;
+  const now = Date.now();
+  if (now - lastLevelsSent < 80) return;
+  lastLevelsSent = now;
+  const ids = overlayMembers().map((x) => (x.me ? 'me' : x.id));
+  window.api.overlayLevels({ lv: ids.map((id) => Math.round(Math.min(1, (levels.get(id) || 0) * 7) * 100) / 100), sp: ids.map((id) => (speaking.has(id) ? 1 : 0)) });
+}
 function pushOverlayConfig() {
-  window.api.overlayConfig({ enabled: settings.overlay, position: settings.overlayPos, toasts: settings.overlayToasts });
+  window.api.overlayConfig({ enabled: settings.overlay, position: settings.overlayPos, toasts: settings.overlayToasts, size: settings.overlaySize, opacity: settings.overlayOpacity });
 }
 
 // =====================================================================
@@ -1266,6 +1615,8 @@ function setView(v) {
   view = v;
   save('view', view);
   pendingImg = null;
+  msgLimit = 150;
+  lastMsgSig = '';
   markRead();
   renderAll();
 }
@@ -1276,7 +1627,7 @@ function markRead() {
 
 function avatarHTML(p, size = 40, statusId = null) {
   const color = (p && p.accent) || hashColor(p && p.id);
-  const inner = p && p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : `<span style="font-size:${Math.round(size * 0.38)}px">${esc(initials(p && p.name))}</span>`;
+  const inner = p && p.avatar ? `<img src="${imgURL(p.avatar)}" alt="" draggable="false">` : `<span style="font-size:${Math.round(size * 0.38)}px">${esc(initials(p && p.name))}</span>`;
   let dot = '';
   if (statusId) {
     const st = statusOf(statusId);
@@ -1285,7 +1636,13 @@ function avatarHTML(p, size = 40, statusId = null) {
   return `<div class="avatar" data-speak="${esc(p && p.id)}" style="width:${size}px;height:${size}px;--ac:${color}">${inner}${dot}</div>`;
 }
 
+let renderPending = false;
 function renderAll() {
+  if (renderPending) return;
+  renderPending = true;
+  requestAnimationFrame(() => { renderPending = false; renderAllNow(); });
+}
+function renderAllNow() {
   if (!me) return;
   renderRail();
   renderSidebar();
@@ -1303,7 +1660,7 @@ function renderRail() {
   const gs = Object.values(groups).sort((a, b) => a.created - b.created);
   $('#rail').innerHTML = `
     <button class="rail-btn home ${view.type !== 'group' ? 'active' : ''}" data-act="home" title="Freunde & Direktnachrichten">
-      <span class="logo">PC</span>${dmUnread ? `<i class="badge">${dmUnread > 99 ? '99+' : dmUnread}</i>` : ''}
+      <span class="logo">${LOGO(30)}</span>${dmUnread ? `<i class="badge">${dmUnread > 99 ? '99+' : dmUnread}</i>` : ''}
     </button>
     <div class="rail-sep"></div>
     ${gs.map((g) => {
@@ -1311,7 +1668,7 @@ function renderRail() {
       const active = view.type === 'group' && view.gid === g.id;
       const inVoice = room && room.key.startsWith('gv:' + g.id + ':');
       return `<button class="rail-btn ${active ? 'active' : ''} ${u ? 'unread' : ''}" data-act="open-group" data-id="${g.id}" title="${esc(g.name)}">
-        ${g.icon ? `<img src="${esc(g.icon)}" alt="">` : `<span>${esc(initials(g.name))}</span>`}
+        ${g.icon ? `<img src="${imgURL(g.icon)}" alt="">` : `<span>${esc(initials(g.name))}</span>`}
         ${u ? `<i class="badge">${u > 99 ? '99+' : u}</i>` : ''}
         ${inVoice ? `<i class="vbadge">${I('speaker', 12)}</i>` : ''}
       </button>`;
@@ -1430,7 +1787,7 @@ function renderFriendsPage() {
           <h2>Freund hinzufügen</h2>
           <p class="muted">Gib den Freundescode deines Freundes ein. Ihr müsst beide gleichzeitig online sein, damit die Anfrage ankommt.</p>
           <form class="add-row" data-form="add-friend">
-            <input id="add-input" placeholder="pcx-…" autocomplete="off" spellcheck="false" value="${esc(prev)}">
+            <input id="add-input" placeholder="zynk-…" autocomplete="off" spellcheck="false" value="${esc(prev)}">
             <button class="btn primary" type="submit">Anfrage senden</button>
           </form>
         </div>
@@ -1584,7 +1941,7 @@ function profileCardHTML(id, compact, noActions) {
   const p = person(id);
   const st = statusOf(id);
   const isMe = id === me.id;
-  const banner = p.banner ? `background-image:url('${esc(p.banner)}')` : `background:linear-gradient(135deg, ${esc(p.bannerColor || '#2a2140')}, ${esc(p.accent || hashColor(id))})`;
+  const banner = p.banner ? `background-image:url('${imgURL(p.banner)}')` : `background:linear-gradient(135deg, ${esc(p.bannerColor || '#1c1c20')}, #0a0a0c)`;
   return `<div class="pcard ${compact ? 'compact' : ''}" style="--ac:${esc(p.accent || hashColor(id))}">
     <div class="pc-banner" style="${banner}"></div>
     <div class="pc-avatar">${avatarHTML(p, compact ? 80 : 92, id)}</div>
@@ -1611,9 +1968,15 @@ function renderMessages(toBottom) {
   const key = currentChatKey();
   if (!box || !key) return;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-  const msgs = chatMsgs(key);
+  const all = chatMsgs(key);
+  const sig = key + '|' + (chatVer[key] || 0) + '|' + all.length + '|' + msgLimit + '|' + peopleVer;
+  if (!toBottom && sig === lastMsgSig && box.childElementCount) { markRead(); return; }
+  lastMsgSig = sig;
+  const msgs = all.length > msgLimit ? all.slice(-msgLimit) : all;
   let html = '';
-  if (view.type === 'dm') {
+  if (all.length > msgLimit) {
+    html += `<div class="more-msgs"><button class="btn ghost" data-act="more-msgs">Ältere Nachrichten laden (${all.length - msgLimit})</button></div>`;
+  } else if (view.type === 'dm') {
     const p = person(view.peer);
     html += `<div class="chat-intro">${avatarHTML(p, 80)}<h1>${esc(p.name)}</h1><p class="muted">Das ist der Anfang eures Chats. Alles läuft direkt zwischen euren PCs.</p></div>`;
   } else {
@@ -1627,14 +1990,15 @@ function renderMessages(toBottom) {
     if (day !== prevDay) { html += `<div class="day-sep"><span>${day}</span></div>`; prevDay = day; prev = null; }
     const grouped = prev && prev.from === m.from && m.ts - prev.ts < 5 * 60000;
     const p = person(m.from);
-    const body = `${m.text ? `<div class="m-text">${fmtText(m.text)}</div>` : ''}${m.img ? `<img class="m-img" src="${esc(m.img)}" data-act="lightbox" alt="">` : ''}`;
+    const im = msgImg(m);
+    const body = `${m.text ? `<div class="m-text">${fmtText(m.text)}</div>` : ''}${im ? `<img class="m-img" src="${imgURL(im)}" data-act="lightbox" alt="" loading="lazy">` : ''}`;
     const pend = m.pending ? `<span class="m-pending" title="Wird zugestellt, sobald ${esc(nameOf(view.peer))} online ist">${I('clock', 13)}</span>` : '';
     if (grouped) {
       html += `<div class="msg cont ${m.pending ? 'is-pending' : ''}"><span class="m-hover-time">${timeStr(m.ts)}</span><div class="m-body">${body}${pend}</div></div>`;
     } else {
       html += `<div class="msg ${m.pending ? 'is-pending' : ''}">
         <div class="m-av" data-act="profile" data-id="${esc(m.from)}">${avatarHTML(p, 42)}</div>
-        <div class="m-body"><div class="m-head"><b data-act="profile" data-id="${esc(m.from)}" style="color:${esc(p.accent || hashColor(m.from))}">${esc(p.name)}</b><small>${day} um ${timeStr(m.ts)}</small>${pend}</div>${body}</div>
+        <div class="m-body"><div class="m-head"><b data-act="profile" data-id="${esc(m.from)}">${esc(p.name)}</b><small>${day} um ${timeStr(m.ts)}</small>${pend}</div>${body}</div>
       </div>`;
     }
     prev = m;
@@ -1687,7 +2051,7 @@ function renderStage() {
     const p = person(id);
     const m = members.get(id);
     return `<div class="tile user ${speaking.has(isMe ? 'me' : id) ? 'speaking' : ''}" data-speak="${esc(id)}" style="--ac:${esc(p.accent || hashColor(id))}">
-      <div class="tile-bg" ${p.banner ? `style="background-image:url('${esc(p.banner)}')"` : ''}></div>
+      <div class="tile-bg" ${p.banner ? `style="background-image:url('${imgURL(p.banner)}')"` : ''}></div>
       ${avatarHTML(p, big ? 96 : 72)}
       <div class="tile-name">${esc(p.name)}${isMe ? ' (du)' : ''} ${st.deaf ? I('headOff', 14) : st.muted ? I('micOff', 14) : ''}</div>
       ${!isMe && m ? `<input class="vol" type="range" min="0" max="1" step="0.05" value="${m.volume}" data-vol="${esc(id)}" title="Lautstärke">` : ''}
@@ -1863,15 +2227,15 @@ function onboarding() {
   const draft = { avatar: null };
   modal(`
     <div class="onboard">
-      <div class="ob-logo">PC</div>
-      <h1>Willkommen bei PenisCrunsher</h1>
+      <div class="ob-logo">${LOGO(72)}</div>
+      <h1>Willkommen bei Zynk</h1>
       <p class="muted">Chat, Sprachchat und Streams in 1080p mit 60 FPS – direkt von PC zu PC. Kein Konto, kein Server.</p>
       <div class="ob-av" data-ob-av>${avatarHTML({ name: '?', id: 'x' }, 96)}<span>Bild wählen</span></div>
       <form data-ob-form>
         <label class="field"><span>Wie willst du heißen?</span><input data-ob-name maxlength="32" placeholder="Dein Name" required></label>
         <button class="btn primary big" type="submit">Los geht's</button>
       </form>
-      <small class="by">powered by xu</small>
+      <small class="by">powered by Siad &amp; Anton</small>
     </div>`, {
     cls: 'onboard-modal',
     locked: true,
@@ -1892,8 +2256,8 @@ function onboarding() {
         if (!name) return;
         const rnd = Array.from(crypto.getRandomValues(new Uint8Array(12))).map((b) => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
         me = {
-          id: 'pcx-' + rnd, name, avatar: draft.avatar, banner: null, bannerColor: '#2a1748',
-          accent: hashColor(rnd), bio: '', customStatus: '', status: 'online', since: Date.now()
+          id: 'zynk-' + rnd, name, avatar: draft.avatar, banner: null, bannerColor: '#1c1c20',
+          accent: '#d8d8de', bio: '', customStatus: '', status: 'online', since: Date.now()
         };
         save('me', me);
         close();
@@ -2102,11 +2466,12 @@ function openSettings(section = 'profile') {
         <button data-sec="profile">${I('user', 16)} Mein Profil</button>
         <button data-sec="voice">${I('mic', 16)} Sprache & Audio</button>
         <button data-sec="stream">${I('screen', 16)} Streaming</button>
+        <button data-sec="design">${I('palette', 16)} Design</button>
         <button data-sec="overlay">${I('layers', 16)} Overlay</button>
-        <button data-sec="notify">${I('bell', 16)} Benachrichtigungen</button>
+        <button data-sec="notify">${I('music', 16)} Sounds</button>
         <small>APP</small>
         <button data-sec="about">${I('info', 16)} Über</button>
-        <div class="set-by">PenisCrunsher<br><b>powered by xu</b></div>
+        <div class="set-by">Zynk<br><b>powered by Siad &amp; Anton</b></div>
       </nav>
       <div class="set-body" data-body></div>
     </div>`, {
@@ -2126,6 +2491,7 @@ function openSettings(section = 'profile') {
         if (sec === 'stream') return drawStream();
         if (sec === 'overlay') return drawOverlay();
         if (sec === 'notify') return drawNotify();
+        if (sec === 'design') return drawDesign();
         return drawAbout();
       }
 
@@ -2137,7 +2503,7 @@ function openSettings(section = 'profile') {
               <label class="field"><span>Anzeigename</span><input data-k="name" maxlength="32" value="${esc(draft.name)}"></label>
               <div class="field"><span>Avatar</span><div class="row"><button class="btn" data-pick="avatar">${I('image', 16)} Avatar ändern</button>${draft.avatar ? '<button class="btn ghost" data-clear="avatar">Entfernen</button>' : ''}</div><small class="muted">GIFs bleiben animiert (bis ca. 130 KB).</small></div>
               <div class="field"><span>Banner</span><div class="row"><button class="btn" data-pick="banner">${I('image', 16)} Banner ändern</button>${draft.banner ? '<button class="btn ghost" data-clear="banner">Entfernen</button>' : ''}</div></div>
-              <div class="field"><span>Bannerfarbe & Akzentfarbe</span><div class="row"><input type="color" data-k="bannerColor" value="${esc(draft.bannerColor || '#2a1748')}"><input type="color" data-k="accent" value="${esc(draft.accent || '#ff3d7f')}"></div></div>
+              <div class="field"><span>Bannerfarbe & Akzentfarbe</span><div class="row"><input type="color" data-k="bannerColor" value="${esc(draft.bannerColor || '#1c1c20')}"><input type="color" data-k="accent" value="${esc(draft.accent || '#d8d8de')}"></div></div>
               <label class="field"><span>Status-Text</span><input data-k="customStatus" maxlength="80" placeholder="z. B. Am Zocken 🎮" value="${esc(draft.customStatus)}"></label>
               <label class="field"><span>Über mich</span><textarea data-k="bio" maxlength="300" rows="4" placeholder="Erzähl was über dich">${esc(draft.bio)}</textarea></label>
               <div class="row"><button class="btn primary" data-save>Speichern</button><button class="btn ghost" data-reset>Zurücksetzen</button></div>
@@ -2176,6 +2542,7 @@ function openSettings(section = 'profile') {
           const imgChanged = draft.avatar !== me.avatar || draft.banner !== me.banner;
           Object.assign(me, draft, { name: String(draft.name).trim() });
           save('me', me);
+          peopleVer++;
           broadcastProfile();
           if (imgChanged) broadcastImages();
           renderAll();
@@ -2257,28 +2624,81 @@ function openSettings(section = 'profile') {
           <div class="field"><span>Position</span><div class="pos-grid">
             ${[['top-left', 'Oben links'], ['top-right', 'Oben rechts'], ['bottom-left', 'Unten links'], ['bottom-right', 'Unten rechts']].map(([k, l]) => `<button type="button" data-pos="${k}" class="${settings.overlayPos === k ? 'active' : ''}">${l}</button>`).join('')}
           </div></div>
+          <div class="field"><span>Größe</span><div class="seg">
+            ${[['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']].map(([k, l]) => `<button type="button" data-size="${k}" class="${settings.overlaySize === k ? 'active' : ''}">${l}</button>`).join('')}
+          </div></div>
+          <div class="field"><span>Deckkraft</span><input type="range" min="0.3" max="1" step="0.05" value="${settings.overlayOpacity}" data-op></div>
           <p class="muted small">Ein-/Ausblenden: <kbd>Strg</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></p>
           <div class="info-box">${I('info', 18)}<div>Das Overlay funktioniert bei Spielen im <b>Fenster-</b> oder <b>randlosen Vollbildmodus</b>. Im exklusiven Vollbild zeichnet Windows nichts über das Spiel.</div></div>`;
         body.querySelectorAll('[data-c]').forEach((c) => c.addEventListener('change', () => { setOpt(c.dataset.c, c.checked); pushOverlayConfig(); }));
         body.querySelectorAll('[data-pos]').forEach((b) => b.addEventListener('click', () => { setOpt('overlayPos', b.dataset.pos); pushOverlayConfig(); drawOverlay(); }));
+        body.querySelectorAll('[data-size]').forEach((b) => b.addEventListener('click', () => { setOpt('overlaySize', b.dataset.size); pushOverlayConfig(); drawOverlay(); }));
+        const op = body.querySelector('[data-op]');
+        op.addEventListener('input', () => { setOpt('overlayOpacity', Number(op.value)); pushOverlayConfig(); });
       }
 
       function drawNotify() {
-        body.innerHTML = `<h2>Benachrichtigungen</h2>
+        const opts = (obj, cur, key) => Object.entries(obj).map(([k, v]) => `<button type="button" class="${k === cur ? 'active' : ''}" data-${key}="${k}">${esc(v.label)}</button>`).join('');
+        body.innerHTML = `<h2>Sounds</h2>
+          <div class="field"><span>Nachrichtensound</span><div class="seg snd">${opts(MSG_SOUNDS, settings.msgSound, 'ms')}</div></div>
+          <div class="field"><span>Klingelton für Anrufe</span><div class="seg snd">${opts(RINGTONES, settings.ringtone, 'rt')}</div></div>
+          <p class="muted small">Tippe auf einen Sound, um ihn zu hören und auszuwählen.</p>
+          <h2 style="margin-top:26px">Benachrichtigungen</h2>
           <label class="switch-row"><input type="checkbox" data-c="notify" ${settings.notify ? 'checked' : ''}><span>Desktop-Benachrichtigungen</span></label>
-          <label class="switch-row"><input type="checkbox" data-c="sounds" ${settings.sounds ? 'checked' : ''}><span>Sounds</span></label>
+          <label class="switch-row"><input type="checkbox" data-c="sounds" ${settings.sounds ? 'checked' : ''}><span>Sounds an</span></label>
           <p class="muted small">Im Status „Bitte nicht stören“ gibt es keine Sounds und keine Benachrichtigungen.</p>`;
+        body.querySelectorAll('[data-ms]').forEach((b) => b.addEventListener('click', () => { setOpt('msgSound', b.dataset.ms); sfx('msg', true); drawNotify(); }));
+        body.querySelectorAll('[data-rt]').forEach((b) => b.addEventListener('click', () => { setOpt('ringtone', b.dataset.rt); sfx('ring', true); drawNotify(); }));
         body.querySelectorAll('[data-c]').forEach((c) => c.addEventListener('change', () => setOpt(c.dataset.c, c.checked)));
+      }
+
+      function drawDesign() {
+        const img = load('bgimg', null);
+        body.innerHTML = `<h2>Design</h2>
+          <p class="muted">Wähle den Hintergrund für Zynk.</p>
+          <div class="theme-grid">
+            ${Object.entries(BG_THEMES).map(([k, t]) => `<button type="button" class="theme ${settings.bg === k ? 'active' : ''}" data-bg="${k}">
+              <div class="theme-prev" style="${k === 'image' ? (img ? `background:center/cover url('${imgURL(img)}')` : '') : `background:${t.prev}`}">${k === 'image' && !img ? I('image', 26) : ''}</div>
+              <span>${esc(t.label)}</span></button>`).join('')}
+          </div>
+          <div class="row" style="margin-top:14px">
+            <button class="btn" data-up>${I('image', 16)} Eigenes Bild hochladen</button>
+            ${img ? '<button class="btn ghost" data-rm>Bild entfernen</button>' : ''}
+          </div>
+          <p class="muted small">Auch animierte GIFs gehen (bis ca. 4 MB).</p>
+          <div class="field"><span>Abdunkeln</span><input type="range" min="0" max="0.85" step="0.05" value="${settings.bgDim}" data-r="bgDim"></div>
+          <div class="field"><span>Unschärfe (eigenes Bild)</span><input type="range" min="0" max="24" step="1" value="${settings.bgBlur}" data-r="bgBlur"></div>
+          <label class="switch-row"><input type="checkbox" data-c="bgAnim" ${settings.bgAnim ? 'checked' : ''}><span>Animation (Sterne bewegen sich, Sternschnuppen …)</span></label>`;
+        body.querySelectorAll('[data-bg]').forEach((b) => b.addEventListener('click', async () => {
+          if (b.dataset.bg === 'image' && !load('bgimg', null)) return body.querySelector('[data-up]').click();
+          setOpt('bg', b.dataset.bg); applyBackground(); drawDesign();
+        }));
+        body.querySelector('[data-up]').addEventListener('click', async () => {
+          const f = await pickImageFile();
+          if (!f) return;
+          try {
+            const data = await imageToDataURL(f, 2560, 1600, 'fit', 5600000);
+            save('bgimg', data);
+            setOpt('bg', 'image');
+            applyBackground();
+            drawDesign();
+            toast('Hintergrund gesetzt', 'ok');
+          } catch (_) { toast('Bild ist zu groß oder kaputt', 'err'); }
+        });
+        const rm = body.querySelector('[data-rm]');
+        if (rm) rm.addEventListener('click', () => { save('bgimg', null); delete DB.bgimg; if (settings.bg === 'image') setOpt('bg', 'stars'); applyBackground(); drawDesign(); });
+        body.querySelectorAll('[data-r]').forEach((r) => r.addEventListener('input', () => { setOpt(r.dataset.r, Number(r.value)); applyBackground(); }));
+        body.querySelectorAll('[data-c]').forEach((c) => c.addEventListener('change', () => { setOpt(c.dataset.c, c.checked); applyBackground(); }));
       }
 
       async function drawAbout() {
         let v = '';
         try { v = await window.api.version(); } catch (_) {}
         body.innerHTML = `<div class="about">
-          <div class="ob-logo">PC</div>
-          <h1>PenisCrunsher</h1>
+          <div class="ob-logo">${LOGO(72)}</div>
+          <h1>Zynk</h1>
           <p class="muted">Version ${esc(v)}</p>
-          <p class="by-big">powered by xu</p>
+          <p class="by-big">powered by Siad &amp; Anton</p>
           <div class="info-box">${I('info', 18)}<div>Alles läuft direkt zwischen euren PCs (WebRTC). Ein öffentlicher Vermittlungsdienst (PeerJS) hilft nur beim ersten Verbindungsaufbau; Nachrichten, Sprache und Streams gehen nicht darüber. Nachrichten an Offline-Freunde werden zugestellt, sobald ihr beide wieder online seid.</div></div>
           <div class="code-card"><div><small class="muted">DEIN FREUNDESCODE</small><div class="code">${esc(me.id)}</div></div><button class="btn" data-act="copy-code">${I('copy', 16)} Kopieren</button></div>
         </div>`;
@@ -2287,6 +2707,204 @@ function openSettings(section = 'profile') {
     }
   });
 }
+
+// =====================================================================
+//  Designs / Hintergründe
+// =====================================================================
+const STAR_PREV = 'radial-gradient(1.5px 1.5px at 20% 30%, #fff, transparent), radial-gradient(1px 1px at 70% 20%, #fff, transparent), radial-gradient(1px 1px at 40% 70%, #ddd, transparent), radial-gradient(1.5px 1.5px at 85% 65%, #fff, transparent), radial-gradient(1px 1px at 10% 80%, #bbb, transparent), radial-gradient(1px 1px at 55% 45%, #fff, transparent), radial-gradient(1px 1px at 30% 15%, #ccc, transparent), radial-gradient(1px 1px at 90% 35%, #fff, transparent)';
+const BG_THEMES = {
+  stars: { label: 'Sternenhimmel', prev: STAR_PREV + ', radial-gradient(circle at 50% 40%, #1a1a22, #030304 75%)' },
+  galaxy: { label: 'Galaxie', prev: STAR_PREV + ', linear-gradient(150deg, transparent 35%, rgba(255,255,255,.14) 50%, transparent 65%), radial-gradient(circle at 50% 40%, #16161c, #020203 75%)' },
+  rain: { label: 'Regen', prev: 'repeating-linear-gradient(100deg, transparent 0 9px, rgba(255,255,255,.12) 9px 10px), linear-gradient(#141417, #040405)' },
+  smoke: { label: 'Nebel', prev: 'radial-gradient(circle at 30% 60%, rgba(200,200,210,.22), transparent 50%), radial-gradient(circle at 75% 35%, rgba(200,200,210,.15), transparent 45%), #060607' },
+  grid: { label: 'Retro-Gitter', prev: 'radial-gradient(circle at 50% 58%, rgba(230,230,236,.45) 0 18%, transparent 19%), repeating-linear-gradient(0deg, rgba(255,255,255,.2) 0 1px, transparent 1px 8px) bottom/100% 45% no-repeat, #040405' },
+  none: { label: 'Schlicht', prev: 'linear-gradient(135deg, #141416, #050506)' },
+  image: { label: 'Eigenes Bild', prev: '' }
+};
+const bg = { w: 0, h: 0, dpr: 1, th: null, stars: [], shoot: [], drops: [], blobs: [], stat: null, last: 0, raf: 0, nextShoot: 0 };
+function applyBackground() {
+  const th = BG_THEMES[settings.bg] ? settings.bg : 'stars';
+  const img = th === 'image' ? load('bgimg', null) : null;
+  const effective = th === 'image' && !img ? 'none' : th;
+  document.body.classList.toggle('has-bg', effective !== 'none');
+  const bi = $('#bg-img');
+  bi.style.backgroundImage = img ? `url('${imgURL(img)}')` : '';
+  bi.style.filter = settings.bgBlur ? `blur(${settings.bgBlur}px)` : '';
+  $('#bg-dim').style.opacity = String(settings.bgDim);
+  const canvas = $('#bg-canvas');
+  canvas.style.display = effective === 'image' || effective === 'none' ? 'none' : 'block';
+  cancelAnimationFrame(bg.raf);
+  bg.th = effective;
+  if (canvas.style.display === 'none') return;
+  bg.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  canvas.width = Math.round(innerWidth * bg.dpr);
+  canvas.height = Math.round(innerHeight * bg.dpr);
+  bg.w = canvas.width; bg.h = canvas.height;
+  initBg(effective);
+  bg.last = 0;
+  bgLoop(performance.now());
+}
+function initBg(th) {
+  const { w, h, dpr } = bg;
+  const rnd = Math.random;
+  bg.stat = null;
+  if (th === 'stars' || th === 'galaxy') {
+    const n = Math.round((w * h) / (th === 'galaxy' ? 2400 : 3400) / (dpr * dpr));
+    bg.stars = Array.from({ length: n }, () => ({ x: rnd() * w, y: rnd() * h, r: (rnd() ** 3 * 1.5 + 0.35) * dpr, a: rnd() * 0.7 + 0.25, tw: rnd() * 6.28, ts: 0.4 + rnd() * 2.2, z: rnd() }));
+    bg.shoot = [];
+    bg.nextShoot = performance.now() + 1500;
+    const off = document.createElement('canvas');
+    off.width = w; off.height = h;
+    const o = off.getContext('2d');
+    const g = o.createRadialGradient(w * 0.5, h * 0.35, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.8);
+    g.addColorStop(0, '#15151b');
+    g.addColorStop(1, '#020203');
+    o.fillStyle = g;
+    o.fillRect(0, 0, w, h);
+    if (th === 'galaxy') {
+      o.save();
+      o.translate(w / 2, h / 2);
+      o.rotate(-0.45);
+      for (let i = 0; i < 9; i++) {
+        const gx = (rnd() - 0.5) * w * 1.1, gy = (rnd() - 0.5) * h * 0.12, rr = Math.max(w, h) * (0.12 + rnd() * 0.2);
+        const rg = o.createRadialGradient(gx, gy, 0, gx, gy, rr);
+        rg.addColorStop(0, 'rgba(210,210,222,0.11)');
+        rg.addColorStop(1, 'rgba(210,210,222,0)');
+        o.fillStyle = rg;
+        o.beginPath();
+        o.ellipse(gx, gy, rr, rr * 0.32, 0, 0, 6.29);
+        o.fill();
+      }
+      for (let i = 0; i < 5000; i++) {
+        const x = (rnd() - 0.5) * w * 1.6, y = (rnd() + rnd() + rnd() - 1.5) * h * 0.11;
+        o.fillStyle = `rgba(255,255,255,${rnd() * 0.4})`;
+        o.fillRect(x, y, dpr, dpr);
+      }
+      o.restore();
+    }
+    bg.stat = off;
+  } else if (th === 'rain') {
+    bg.drops = Array.from({ length: Math.round(w / (5 * dpr)) }, () => ({ x: rnd() * w * 1.1, y: rnd() * h, l: (10 + rnd() * 34) * dpr, v: 7 + rnd() * 11, a: 0.05 + rnd() * 0.22 }));
+  } else if (th === 'smoke') {
+    bg.blobs = Array.from({ length: 10 }, () => ({ x: rnd() * w, y: rnd() * h, r: Math.max(w, h) * (0.16 + rnd() * 0.24), vx: (rnd() - 0.5) * 0.25, vy: (rnd() - 0.5) * 0.16, a: 0.035 + rnd() * 0.06 }));
+  }
+}
+function drawBg(now) {
+  const c = $('#bg-canvas').getContext('2d');
+  const { w, h, th, dpr } = bg;
+  const t = now / 1000;
+  const anim = settings.bgAnim;
+  if (th === 'stars' || th === 'galaxy') {
+    c.drawImage(bg.stat, 0, 0);
+    c.fillStyle = '#fff';
+    for (const s of bg.stars) {
+      const tw = anim ? 0.55 + 0.45 * Math.sin(t * s.ts + s.tw) : 0.85;
+      if (anim) { s.x -= (0.03 + s.z * 0.09) * dpr; if (s.x < -4) s.x += w + 8; }
+      c.globalAlpha = s.a * tw;
+      c.beginPath();
+      c.arc(s.x, s.y, s.r, 0, 6.283);
+      c.fill();
+      if (s.r > 1.5 * dpr) {
+        c.globalAlpha = s.a * tw * 0.18;
+        c.beginPath();
+        c.arc(s.x, s.y, s.r * 3.2, 0, 6.283);
+        c.fill();
+      }
+    }
+    c.globalAlpha = 1;
+    if (anim) {
+      if (now > bg.nextShoot) {
+        bg.shoot.push({ x: w * (0.3 + Math.random() * 0.7), y: h * Math.random() * 0.45, vx: -(10 + Math.random() * 7) * dpr, vy: (4 + Math.random() * 3) * dpr, life: 1 });
+        bg.nextShoot = now + 2500 + Math.random() * 6000;
+      }
+      for (const s of bg.shoot) {
+        const tx = s.x - s.vx * 14, ty = s.y - s.vy * 14;
+        const g = c.createLinearGradient(s.x, s.y, tx, ty);
+        g.addColorStop(0, `rgba(255,255,255,${0.95 * s.life})`);
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        c.strokeStyle = g;
+        c.lineWidth = 1.8 * dpr;
+        c.beginPath();
+        c.moveTo(s.x, s.y);
+        c.lineTo(tx, ty);
+        c.stroke();
+        s.x += s.vx; s.y += s.vy; s.life -= 0.013;
+      }
+      bg.shoot = bg.shoot.filter((s) => s.life > 0 && s.x > -300 && s.y < h + 300);
+    }
+  } else if (th === 'rain') {
+    const g = c.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#111114');
+    g.addColorStop(1, '#030304');
+    c.fillStyle = g;
+    c.fillRect(0, 0, w, h);
+    c.strokeStyle = '#fff';
+    c.lineWidth = dpr;
+    for (const d of bg.drops) {
+      c.globalAlpha = d.a;
+      c.beginPath();
+      c.moveTo(d.x, d.y);
+      c.lineTo(d.x - d.l * 0.18, d.y + d.l);
+      c.stroke();
+      if (anim) { d.y += d.v * dpr; d.x -= d.v * 0.18 * dpr; if (d.y > h) { d.y = -d.l; d.x = Math.random() * w * 1.15; } }
+    }
+    c.globalAlpha = 1;
+  } else if (th === 'smoke') {
+    c.fillStyle = '#050506';
+    c.fillRect(0, 0, w, h);
+    for (const b of bg.blobs) {
+      const g = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
+      g.addColorStop(0, `rgba(195,195,205,${b.a})`);
+      g.addColorStop(1, 'rgba(195,195,205,0)');
+      c.fillStyle = g;
+      c.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+      if (anim) {
+        b.x += b.vx * dpr * 2; b.y += b.vy * dpr * 2;
+        if (b.x < -b.r) b.x = w + b.r; if (b.x > w + b.r) b.x = -b.r;
+        if (b.y < -b.r) b.y = h + b.r; if (b.y > h + b.r) b.y = -b.r;
+      }
+    }
+  } else if (th === 'grid') {
+    c.fillStyle = '#040405';
+    c.fillRect(0, 0, w, h);
+    const hz = h * 0.56;
+    const sg = c.createLinearGradient(0, hz - h * 0.25, 0, hz);
+    sg.addColorStop(0, 'rgba(240,240,245,0.55)');
+    sg.addColorStop(1, 'rgba(110,110,120,0.12)');
+    c.fillStyle = sg;
+    c.beginPath();
+    c.arc(w / 2, hz, h * 0.22, Math.PI, 0);
+    c.fill();
+    c.fillStyle = '#040405';
+    for (let i = 0; i < 7; i++) c.fillRect(0, hz - h * 0.015 - i * i * h * 0.0055, w, h * 0.004 + i * 0.7 * dpr);
+    c.strokeStyle = 'rgba(210,210,220,0.45)';
+    c.lineWidth = dpr;
+    const off = anim ? (t * 0.5) % 1 : 0;
+    for (let i = 0; i < 26; i++) {
+      const k = (i + off) / 26;
+      const y = hz + (h - hz) * k * k;
+      c.globalAlpha = 0.1 + 0.9 * k;
+      c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
+    }
+    c.globalAlpha = 0.45;
+    for (let i = -22; i <= 22; i++) { c.beginPath(); c.moveTo(w / 2 + i * w * 0.012, hz); c.lineTo(w / 2 + i * w * 0.14, h); c.stroke(); }
+    c.globalAlpha = 1;
+    const hg = c.createLinearGradient(0, hz - 50 * dpr, 0, hz + 50 * dpr);
+    hg.addColorStop(0, 'rgba(255,255,255,0)');
+    hg.addColorStop(0.5, 'rgba(255,255,255,0.1)');
+    hg.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = hg;
+    c.fillRect(0, hz - 50 * dpr, w, 100 * dpr);
+  }
+}
+function bgLoop(now) {
+  if (bg.th === 'none' || bg.th === 'image') return;
+  if (!settings.bgAnim) { drawBg(now); return; }
+  if (!document.hidden && now - bg.last >= 1000 / 40) { bg.last = now; drawBg(now); }
+  bg.raf = requestAnimationFrame(bgLoop);
+}
+let bgResizeT = null;
+window.addEventListener('resize', () => { clearTimeout(bgResizeT); bgResizeT = setTimeout(applyBackground, 200); });
 
 // ---------- Toasts ----------
 function toast(text, kind = '') {
@@ -2357,6 +2975,13 @@ const ACT = {
   'toggle-side': () => { showSide = !showSide; save('showSide', showSide); renderMain(); },
   attach: async () => { const f = await pickImageFile(); if (f) attachImage(f); },
   'remove-attach': () => { pendingImg = null; renderAttachPreview(); },
+  'more-msgs': () => {
+    const box = $('#msgs');
+    const h = box ? box.scrollHeight : 0;
+    msgLimit += 200;
+    renderMessages(false);
+    if (box) box.scrollTop += box.scrollHeight - h;
+  },
   lightbox: (el) => modal(`<img class="lightbox-img" src="${esc(el.getAttribute('src'))}" alt="">`, { cls: 'lightbox' }),
   'focus-tile': (el, e) => { if (e.target.closest('.tile-full')) return; stageFocus = stageFocus === el.dataset.id ? null : el.dataset.id; renderStage(); },
   fullscreen: (el) => {
@@ -2399,7 +3024,7 @@ function boot() {
   pushOverlayConfig();
   renderAll();
   startPeer();
-  setInterval(connectAll, 12000);
+  setInterval(connectAll, 6000);
   setInterval(() => { renderTyping(); }, 1500);
   window.api.on('hotkey', (k) => { if (k === 'mute') toggleMute(); if (k === 'deafen') toggleDeafen(); });
   window.api.on('open-chat', (key) => {
@@ -2412,5 +3037,7 @@ function boot() {
   window.addEventListener('beforeunload', () => { if (room) leaveRoom(true); });
 }
 
+try { $('.brand-logo').innerHTML = LOGO(22); } catch (_) {}
+try { applyBackground(); } catch (e) { console.warn('Hintergrund', e); }
 if (me && me.id) boot();
 else onboarding();
