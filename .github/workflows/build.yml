@@ -27,30 +27,19 @@ jobs:
       - name: Pakete installieren
         run: npm install --no-audit --no-fund
 
-      - name: EXE bauen
-        run: npx electron-builder --win --x64 --publish never
+      - name: EXE bauen und als Update veröffentlichen
+        run: npx electron-builder --win --x64 --publish always
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Version lesen
         id: ver
         shell: bash
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: EXE als Download speichern
+      - name: EXE zusätzlich als Download speichern
         uses: actions/upload-artifact@v4
         with:
           name: Zynk-${{ steps.ver.outputs.version }}
           path: dist/*.exe
-
-      - name: Release veröffentlichen (für Freunde zum Runterladen)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: Zynk ${{ steps.ver.outputs.version }}
-          body: |
-            **Zynk** – powered by Siad & Anton
-            - `Zynk-Setup-…exe` = Installer (empfohlen)
-            - `Zynk-Portable-…exe` = ohne Installation starten
-          files: dist/*.exe
-          make_latest: true
