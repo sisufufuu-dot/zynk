@@ -1,0 +1,59 @@
+name: Trailer-Stimme
+
+on:
+  push:
+    branches: [trailer]
+
+permissions:
+  contents: write
+
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Piper installieren
+        run: pip install piper-tts==1.2.0
+
+      - name: Stimme Thorsten laden
+        run: |
+          mkdir -p voice
+          curl -sSL -o voice/v.onnx https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx
+          curl -sSL -o voice/v.onnx.json https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json
+
+      - name: Sätze sprechen
+        run: |
+          mkdir -p trailer
+          cat > lines.txt <<'TXT'
+          Was wäre, wenn deine Chat-App wirklich dir gehört?
+          Das ist Zynk.
+          Chatten, telefonieren und streamen. Direkt von PC zu PC.
+          Streams in Full HD, mit sechzig Bildern pro Sekunde.
+          Ein Overlay direkt im Spiel. Du siehst sofort, wer gerade redet.
+          Zeig deinen Freunden, was du zockst. Und schick Sprachnachrichten mit einem Klick.
+          Mach sie zu deiner. Mit Designs wie dem Sternenhimmel.
+          Zynk ist gerade in der Beta, und noch nicht öffentlich.
+          Willst du rein? Dann komm auf unseren Discord.
+          Zynk. Powered by Siad und Anton.
+          TXT
+          i=0
+          while IFS= read -r line; do
+            line="$(echo "$line" | sed 's/^ *//')"
+            [ -z "$line" ] && continue
+            i=$((i+1))
+            echo "$line" | piper --model voice/v.onnx --output_file "trailer/l$i.wav" --length_scale 1.03 --sentence_silence 0.2
+          done < lines.txt
+          ls -la trailer
+
+      - name: Speichern
+        run: |
+          git config user.name "zynk-bot"
+          git config user.email "zynk-bot@users.noreply.github.com"
+          git add trailer/*.wav
+          git commit -m "Trailer-Stimme"
+          git push
