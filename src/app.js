@@ -763,6 +763,30 @@ function handle(from, m) {
     case 'ack':
       onAck(from, m.id);
       break;
+    case 'mop': {
+      const key = m.g ? `g:${m.g}:${m.c}` : 'dm:' + from;
+      if (m.g) { const g = groups[m.g]; if (!g || !g.members.includes(from)) break; }
+      else if (!friends[from]) break;
+      const arr = DB['chat:' + key];
+      if (!arr) break;
+      const i = arr.findIndex((x) => x.id === m.mid);
+      if (i < 0 || arr[i].from !== from) break;
+      const msg = arr[i];
+      if (m.op === 'del') {
+        arr.splice(i, 1);
+        if (msg.img === true) save('img:' + msg.id, null);
+        if (msg.voice) save('aud:' + msg.id, null);
+      } else if (m.op === 'edit') {
+        const t = str(m.text, 4000);
+        if (!t.trim()) break;
+        msg.text = t;
+        msg.edited = Date.now();
+      } else break;
+      save('chat:' + key, arr);
+      chatVer[key] = (chatVer[key] || 0) + 1;
+      if (currentChatKey() === key) renderMessages(false);
+      break;
+    }
     case 'typing': {
       const key = m.g ? `g:${m.g}:${m.c}` : 'dm:' + from;
       typing[key] = typing[key] || {};
@@ -1333,7 +1357,7 @@ function applyMute() {
     const a = document.getElementById('aud-' + id);
     if (a) a.muted = deafened;
   }
-  for (const [k, v] of videoEls) if (k !== 'local') v.muted = deafened;
+  for (const [k, v] of videoEls) if (k !== 'local') v.muted = deafened || !watching.has(k);
   save('muted', muted);
 }
 function toggleMute() {
@@ -1572,7 +1596,9 @@ function getVideo(key, stream, isLocal) {
   v.play().catch(() => {});
   return v;
 }
+const watching = new Set();
 function dropVideo(key) {
+  watching.delete(key);
   const v = videoEls.get(key);
   if (v) { v.srcObject = null; v.remove(); videoEls.delete(key); }
 }
@@ -1672,6 +1698,7 @@ function setView(v) {
   if (v.type === 'group' && !groups[v.gid]) v = { type: 'friends', tab: 'online' };
   if (rec) stopRecording(true);
   stopVoicePlayback();
+  editingId = null;
   $$('.emoji-pop').forEach((m) => m.remove());
   view = v;
   save('view', view);
@@ -1957,6 +1984,11 @@ function renderChatView(force) {
     const input = $('#input');
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+      if (e.key === 'ArrowUp' && !input.value) {
+        const k = currentChatKey();
+        const last = k && chatMsgs(k).slice().reverse().find((x) => x.from === me.id && x.text);
+        if (last) { e.preventDefault(); startEdit(last.id); }
+      }
     });
     input.addEventListener('input', () => { autoGrow(input); if (input.value) sendTyping(); });
     input.addEventListener('paste', onPaste);
@@ -2051,6 +2083,7 @@ function renderMessages(toBottom) {
   if (!box || !key) return;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const all = chatMsgs(key);
+  if (editingId && !toBottom) return;
   const sig = key + '|' + (chatVer[key] || 0) + '|' + all.length + '|' + msgLimit + '|' + peopleVer;
   if (!toBottom && sig === lastMsgSig && box.childElementCount) { markRead(); return; }
   lastMsgSig = sig;
@@ -2073,13 +2106,14 @@ function renderMessages(toBottom) {
     const grouped = prev && prev.from === m.from && m.ts - prev.ts < 5 * 60000;
     const p = person(m.from);
     const im = msgImg(m);
-    const tools = m.text ? `<div class="m-tools"><button class="icon-btn sm" data-act="copy-msg" data-id="${esc(m.id)}" title="Text kopieren">${I('copy', 14)}</button></div>` : '';
-    const body = `${tools}${m.text ? `<div class="m-text">${fmtText(m.text)}</div>` : ''}${im ? `<img class="m-img" src="${imgURL(im)}" data-act="lightbox" alt="" loading="lazy">` : ''}${m.voice ? voiceHTML(m) : ''}`;
+    const own = m.from === me.id;
+    const tools = `<div class="m-tools">${m.text ? `<button class="icon-btn sm" data-act="copy-msg" data-id="${esc(m.id)}" title="Text kopieren">${I('copy', 14)}</button>` : ''}${own && m.text ? `<button class="icon-btn sm" data-act="edit-msg" data-id="${esc(m.id)}" title="Bearbeiten">${I('edit', 14)}</button>` : ''}<button class="icon-btn sm danger" data-act="del-msg" data-id="${esc(m.id)}" title="${own ? 'Für alle löschen' : 'Für mich löschen'}">${I('trash', 14)}</button></div>`;
+    const body = `${tools}${m.text ? `<div class="m-text">${fmtText(m.text)}${m.edited ? ' <span class="m-edited" title="Bearbeitet">(bearbeitet)</span>' : ''}</div>` : ''}${im ? `<img class="m-img" src="${imgURL(im)}" data-act="lightbox" alt="" loading="lazy">` : ''}${m.voice ? voiceHTML(m) : ''}`;
     const pend = m.pending ? `<span class="m-pending" title="Wird zugestellt, sobald ${esc(nameOf(view.peer))} online ist">${I('clock', 13)}</span>` : '';
     if (grouped) {
-      html += `<div class="msg cont ${m.pending ? 'is-pending' : ''}"><span class="m-hover-time">${timeStr(m.ts)}</span><div class="m-body">${body}${pend}</div></div>`;
+      html += `<div class="msg cont ${m.pending ? 'is-pending' : ''}" data-mid="${esc(m.id)}"><span class="m-hover-time">${timeStr(m.ts)}</span><div class="m-body">${body}${pend}</div></div>`;
     } else {
-      html += `<div class="msg ${m.pending ? 'is-pending' : ''}">
+      html += `<div class="msg ${m.pending ? 'is-pending' : ''}" data-mid="${esc(m.id)}">
         <div class="m-av" data-act="profile" data-id="${esc(m.from)}">${avatarHTML(p, 42)}</div>
         <div class="m-body"><div class="m-head"><b data-act="profile" data-id="${esc(m.from)}">${esc(p.name)}</b><small>${day} um ${timeStr(m.ts)}</small>${pend}</div>${body}</div>
       </div>`;
@@ -2140,13 +2174,17 @@ function renderStage() {
       ${!isMe && m ? `<input class="vol" type="range" min="0" max="1" step="0.05" value="${m.volume}" data-vol="${esc(id)}" title="Lautstärke">` : ''}
     </div>`;
   };
-  const screenTile = ([key, owner]) => `
-    <div class="tile screen ${stageFocus === key ? 'focus' : ''}" data-act="focus-tile" data-id="${esc(key)}">
+  const screenTile = ([key, owner]) => {
+    const watched = key === 'local' || watching.has(key);
+    return `
+    <div class="tile screen ${stageFocus === key ? 'focus' : ''} ${watched ? '' : 'unwatched'}" data-act="focus-tile" data-id="${esc(key)}">
       <div class="vid-slot" data-vid="${esc(key)}"></div>
+      ${watched ? '' : `<div class="watch-cover"><span class="live-pill">LIVE</span><b>${esc(nameOf(owner))} streamt</b><button class="btn primary watch-btn" data-act="watch-stream" data-id="${esc(key)}">${I('screen', 16)} Stream ansehen</button></div>`}
       <div class="tile-name"><b class="live-pill">LIVE</b> ${esc(nameOf(owner))}${key === 'local' ? ' (dein Stream)' : ''}</div>
       <div class="tile-stat" data-stat="${esc(key)}">${esc(streamStats.get(key) || 'Verbinde…')}</div>
       <button class="tile-full icon-btn" data-act="fullscreen" data-id="${esc(key)}" title="Vollbild">${I('full', 16)}</button>
     </div>`;
+  };
 
   const waiting = room.key.startsWith('dm:') && members.size === 0;
   const focusTiles = stageFocus ? screens.filter((s) => s[0] === stageFocus) : [];
@@ -2159,6 +2197,7 @@ function renderStage() {
     </div>
     ${waiting ? `<div class="stage-wait">Klingelt bei ${esc(nameOf(roomPeers(room.key)[0]))}…</div>` : ''}
     <div class="stage-controls">
+      ${stageFocus ? `<button class="ctrl" data-act="exit-theater" title="Zurück zum Chat">${I('chat', 22)}</button>` : ''}
       <button class="ctrl ${muted || deafened ? 'off' : ''}" data-act="mute" title="Mikro">${I(muted || deafened ? 'micOff' : 'mic', 22)}</button>
       <button class="ctrl ${deafened ? 'off' : ''}" data-act="deafen" title="Ton">${I(deafened ? 'headOff' : 'head', 22)}</button>
       <button class="ctrl ${screenStream ? 'live' : ''}" data-act="share" title="${screenStream ? 'Stream beenden' : 'Bildschirm übertragen'}">${I(screenStream ? 'screenOff' : 'screen', 22)}</button>
@@ -2166,8 +2205,11 @@ function renderStage() {
     </div>`;
   for (const [key, , stream] of screens) {
     const vs = slot.querySelector(`[data-vid="${CSS.escape(key)}"]`);
-    if (vs) vs.appendChild(getVideo(key, stream, key === 'local'));
+    if (vs) vs.appendChild(getVideo(key, stream, key === 'local' || !watching.has(key)));
   }
+  if (stageFocus && !screens.some((x) => x[0] === stageFocus)) stageFocus = null;
+  const col = slot.closest('.chat-col');
+  if (col) col.classList.toggle('theater', !!stageFocus);
   for (const k of Array.from(videoEls.keys())) if (!screens.some((s) => s[0] === k)) dropVideo(k);
   for (const r of $$('input.vol', slot)) {
     r.addEventListener('input', () => {
@@ -2818,6 +2860,7 @@ function openSettings(section = 'profile') {
           <div class="ob-logo">${LOGO(72)}</div>
           <h1>Zynk</h1>
           <p class="muted">Version ${esc(v)}</p>
+          <button class="btn" data-act="check-update">${I('signal', 16)} Nach Updates suchen</button>
           <p class="by-big">powered by Siad &amp; Anton</p>
           <div class="info-box">${I('info', 18)}<div>Alles läuft direkt zwischen euren PCs (WebRTC). Ein öffentlicher Vermittlungsdienst (PeerJS) hilft nur beim ersten Verbindungsaufbau; Nachrichten, Sprache und Streams gehen nicht darüber. Nachrichten an Offline-Freunde werden zugestellt, sobald ihr beide wieder online seid.</div></div>
           <div class="code-card"><div><small class="muted">DEIN FREUNDESCODE</small><div class="code">${esc(me.id)}</div></div><button class="btn" data-act="copy-code">${I('copy', 16)} Kopieren</button></div>
@@ -3113,6 +3156,107 @@ function playVoice(id, startFrac) {
   if (vAudio.readyState >= 1) go(); else vAudio.addEventListener('loadedmetadata', go, { once: true });
 }
 
+// =====================================================================
+//  Nachrichten bearbeiten & löschen
+// =====================================================================
+let editingId = null;
+function sendChatOp(key, op) {
+  if (key.startsWith('dm:')) {
+    queue(key.slice(3), Object.assign({ t: 'mop' }, op));
+  } else {
+    const [, gid, cid] = key.split(':');
+    const g = groups[gid];
+    if (!g) return;
+    for (const mid of g.members) if (mid !== me.id) queue(mid, Object.assign({ t: 'mop', g: gid, c: cid }, op));
+  }
+}
+function startEdit(id) {
+  const m = findMsg(id);
+  if (!m || m.from !== me.id || !m.text) return;
+  if (editingId) { editingId = null; lastMsgSig = ''; renderMessages(false); }
+  const el = document.querySelector(`.msg[data-mid="${CSS.escape(id)}"] .m-text`);
+  if (!el) return;
+  editingId = id;
+  el.innerHTML = `<textarea class="edit-box" maxlength="4000">${esc(m.text)}</textarea><div class="edit-hint"><kbd>Enter</kbd> speichern • <kbd>Esc</kbd> abbrechen</div>`;
+  const ta = el.querySelector('textarea');
+  autoGrow(ta);
+  ta.focus();
+  ta.selectionStart = ta.selectionEnd = ta.value.length;
+  const done = () => { editingId = null; lastMsgSig = ''; renderMessages(false); const inp = $('#input'); if (inp) inp.focus(); };
+  ta.addEventListener('input', () => autoGrow(ta));
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); editMessage(id, ta.value); done(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
+  });
+  ta.addEventListener('blur', () => setTimeout(() => { if (editingId === id && document.activeElement !== ta) done(); }, 150));
+}
+function editMessage(id, text) {
+  const key = currentChatKey();
+  if (!key) return;
+  const arr = chatMsgs(key);
+  const m = arr.find((x) => x.id === id);
+  if (!m || m.from !== me.id) return;
+  text = String(text).replace(/\s+$/, '');
+  if (!text.trim()) return deleteMessage(id, true, true);
+  if (text === m.text) return;
+  m.text = text;
+  m.edited = Date.now();
+  save('chat:' + key, arr);
+  chatVer[key] = (chatVer[key] || 0) + 1;
+  let changed = false;
+  for (const e of outbox) if (e.payload.id === id && e.payload.t !== 'mop') { e.payload.text = text; changed = true; }
+  if (changed) save('outbox', outbox);
+  sendChatOp(key, { op: 'edit', mid: id, text });
+}
+async function deleteMessage(id, forAll, skipConfirm) {
+  const key = currentChatKey();
+  if (!key) return;
+  const m = findMsg(id);
+  if (!m) return;
+  const own = m.from === me.id;
+  if (!skipConfirm) {
+    const ok = await confirmBox(own ? 'Nachricht löschen?' : 'Nachricht für dich löschen?',
+      own ? 'Die Nachricht wird bei dir und bei allen anderen gelöscht.' : 'Die Nachricht verschwindet nur bei dir.', 'Löschen');
+    if (!ok) return;
+  }
+  const arr = chatMsgs(key);
+  const i = arr.findIndex((x) => x.id === id);
+  if (i < 0) return;
+  arr.splice(i, 1);
+  save('chat:' + key, arr);
+  chatVer[key] = (chatVer[key] || 0) + 1;
+  if (m.img === true) save('img:' + id, null);
+  if (m.voice) save('aud:' + id, null);
+  if (own && forAll) {
+    const before = outbox.length;
+    outbox = outbox.filter((e) => !(e.payload.id === id && e.payload.t !== 'mop'));
+    if (outbox.length !== before) save('outbox', outbox);
+    sendChatOp(key, { op: 'del', mid: id });
+  }
+  if (vPlaying === id) stopVoicePlayback();
+  renderMessages(false);
+}
+
+// =====================================================================
+//  Auto-Update
+// =====================================================================
+function onUpdateStatus(u) {
+  const bar = $('#update-bar');
+  if (!u || !bar) return;
+  if (u.state === 'downloading') {
+    bar.className = 'update-bar';
+    bar.innerHTML = `<span class="ub-ico">${I('signal', 15)}</span><span>Update ${u.version ? '<b>' + esc(u.version) + '</b> ' : ''}wird geladen …</span><div class="ub-prog"><i style="width:${clamp(u.percent || 0, 0, 100)}%"></i></div><span class="ub-pct">${u.percent || 0}%</span>`;
+  } else if (u.state === 'ready') {
+    bar.className = 'update-bar ready';
+    bar.innerHTML = `<span class="ub-ico">${LOGO(18)}</span><span><b>Zynk ${esc(u.version || '')}</b> ist bereit</span><button class="btn primary sm" data-act="install-update">Jetzt neu starten</button><span class="ub-later">oder automatisch beim nächsten Schließen</span>`;
+    sfx('req', true);
+  } else if (u.state === 'latest') { bar.className = 'update-bar hidden'; toast('Du hast schon die neueste Version ✅', 'ok'); }
+  else if (u.state === 'checking') toast('Suche nach Updates …');
+  else if (u.state === 'portable') toast('Die Portable-Version kann sich nicht selbst updaten. Nimm den Installer.', 'err');
+  else if (u.state === 'dev') toast('Updates gehen nur in der installierten App');
+  else if (u.state === 'error') toast('Update-Prüfung fehlgeschlagen: ' + (u.message || ''), 'err');
+}
+
 let rec = null; // { mr, stream, chunks, start, timer, an, raf, cancelled }
 async function startRecording() {
   if (rec) return;
@@ -3327,6 +3471,10 @@ const ACT = {
   'rec-send': () => stopRecording(false),
   vplay: (el) => playVoice(el.dataset.id),
   vseek: (el, e) => { const r = el.getBoundingClientRect(); playVoice(el.dataset.id, clamp((e.clientX - r.left) / r.width, 0, 0.98)); },
+  'check-update': () => { window.api.checkUpdate(); },
+  'install-update': () => { const b = $('#update-bar'); if (b) b.innerHTML = '<span>Zynk startet neu …</span>'; window.api.installUpdate(); },
+  'edit-msg': (el) => startEdit(el.dataset.id),
+  'del-msg': (el) => { const m = findMsg(el.dataset.id); if (m) deleteMessage(el.dataset.id, m.from === me.id); },
   'copy-msg': (el) => { const m = findMsg(el.dataset.id); if (m && m.text) navigator.clipboard.writeText(m.text).then(() => toast('Text kopiert', 'ok')); },
   'more-msgs': () => {
     const box = $('#msgs');
@@ -3336,7 +3484,9 @@ const ACT = {
     if (box) box.scrollTop += box.scrollHeight - h;
   },
   lightbox: (el) => modal(`<img class="lightbox-img" src="${esc(el.getAttribute('src'))}" alt="">`, { cls: 'lightbox' }),
-  'focus-tile': (el, e) => { if (e.target.closest('.tile-full')) return; stageFocus = stageFocus === el.dataset.id ? null : el.dataset.id; renderStage(); },
+  'watch-stream': (el) => { watching.add(el.dataset.id); stageFocus = el.dataset.id; renderStage(); },
+  'exit-theater': () => { stageFocus = null; renderStage(); const b = $('#msgs'); if (b) b.scrollTop = b.scrollHeight; },
+  'focus-tile': (el, e) => { if (e.target.closest('.tile-full')) return; if (el.classList.contains('unwatched')) { watching.add(el.dataset.id); stageFocus = el.dataset.id; renderStage(); return; } stageFocus = stageFocus === el.dataset.id ? null : el.dataset.id; renderStage(); },
   fullscreen: (el) => {
     const tile = el.closest('.tile');
     if (document.fullscreenElement) document.exitFullscreen();
@@ -3383,6 +3533,7 @@ function boot() {
   me.activity = null;
   window.api.setCustomGames(settings.customGames || []);
   window.api.on('activity', setActivity);
+  window.api.on('update-status', onUpdateStatus);
   window.api.getActivity().then(setActivity).catch(() => {});
   setInterval(() => { if (view.type === 'friends' || document.querySelector('.game-card')) renderAll(); }, 60000);
   window.api.on('open-chat', (key) => {
