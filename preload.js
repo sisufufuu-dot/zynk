@@ -21,9 +21,11 @@ contextBridge.exposeInMainWorld('api', {
   getActivity: () => ipcRenderer.invoke('get-activity'),
   runningApps: () => ipcRenderer.invoke('running-apps'),
   setCustomGames: (list) => ipcRenderer.send('custom-games', list),
+  checkUpdate: () => ipcRenderer.send('update-check'),
+  installUpdate: () => ipcRenderer.send('update-install'),
 
   on: (channel, fn) => {
-    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config', 'overlay-stats', 'overlay-levels', 'activity'];
+    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config', 'overlay-stats', 'overlay-levels', 'activity', 'update-status'];
     if (!ok.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => fn(data));
   }

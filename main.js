@@ -7,6 +7,8 @@ const {
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
+let autoUpdater = null;
+try { ({ autoUpdater } = require('electron-updater')); } catch (_) { autoUpdater = null; }
 
 // Streams sollen auch im Hintergrund / minimiert flüssig weiterlaufen
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -268,6 +270,35 @@ function scanGames() {
   });
 }
 ipcMain.handle('get-activity', () => currentGame);
+
+// ---------- Auto-Update (über GitHub Releases) ----------
+const isPortable = !!process.env.PORTABLE_EXECUTABLE_DIR;
+function sendUpdate(s) { if (win && !win.isDestroyed()) win.webContents.send('update-status', s); }
+let manualCheck = false;
+function setupUpdater() {
+  if (!autoUpdater || !app.isPackaged || isPortable) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version, percent: 0 }));
+  autoUpdater.on('update-not-available', () => { if (manualCheck) sendUpdate({ state: 'latest' }); manualCheck = false; });
+  autoUpdater.on('download-progress', (p) => sendUpdate({ state: 'downloading', percent: Math.round(p.percent || 0) }));
+  autoUpdater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
+  autoUpdater.on('error', (e) => { if (manualCheck) sendUpdate({ state: 'error', message: String((e && e.message) || e).slice(0, 160) }); manualCheck = false; });
+  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  setTimeout(check, 6000);
+  setInterval(check, 20 * 60 * 1000);
+}
+ipcMain.on('update-check', () => {
+  if (!autoUpdater || !app.isPackaged) return sendUpdate({ state: 'dev' });
+  if (isPortable) return sendUpdate({ state: 'portable' });
+  manualCheck = true;
+  sendUpdate({ state: 'checking' });
+  autoUpdater.checkForUpdates().catch((e) => { sendUpdate({ state: 'error', message: String((e && e.message) || e).slice(0, 160) }); manualCheck = false; });
+});
+ipcMain.on('update-install', () => {
+  if (!autoUpdater) return;
+  setImmediate(() => { try { autoUpdater.quitAndInstall(true, true); } catch (_) {} });
+});
 ipcMain.handle('running-apps', () => new Promise((resolve) => {
   if (process.platform !== 'win32') return resolve([]);
   execFile('tasklist', ['/fo', 'csv', '/nh'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
@@ -312,6 +343,7 @@ app.whenReady().then(() => {
   createWindow();
   createOverlay();
   setTimeout(scanGames, 4000);
+  setupUpdater();
   setInterval(scanGames, 15000);
 
   globalShortcut.register('CommandOrControl+Shift+O', () => setOverlayVisible(!overlayEnabled));

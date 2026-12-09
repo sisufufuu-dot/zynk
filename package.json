@@ -1,7 +1,7 @@
 {
   "name": "zynk",
   "productName": "Zynk",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Zynk – Chat, Sprachchat und 1080p/60 Streaming direkt von PC zu PC. powered by Siad & Anton",
   "author": "Siad & Anton",
   "license": "UNLICENSED",
@@ -11,7 +11,8 @@
     "dist": "electron-builder --win --x64 --publish never"
   },
   "dependencies": {
-    "peerjs": "1.5.4"
+    "peerjs": "1.5.4",
+    "electron-updater": "^6.3.9"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -34,8 +35,18 @@
     "win": {
       "icon": "build/icon.png",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -47,6 +58,18 @@
     },
     "portable": {
       "artifactName": "Zynk-Portable-${version}.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "sisufufuu-dot",
+        "repo": "zynk",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sisufufuu-dot/zynk.git"
   }
 }
