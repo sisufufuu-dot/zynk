@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>PenisCrunsher</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="titlebar">
+    <div class="brand">
+      <div class="brand-logo">PC</div>
+      <span class="brand-name">PenisCrunsher</span>
+      <span class="brand-by">powered by xu</span>
+    </div>
+    <div id="net-status" class="net-status">Verbinde…</div>
+  </div>
+
+  <div id="layout">
+    <nav id="rail"></nav>
+    <aside id="sidebar">
+      <div id="sidebar-head"></div>
+      <div id="sidebar-body"></div>
+      <div id="voice-panel" class="hidden"></div>
+      <div id="user-panel"></div>
+    </aside>
+    <main id="main">
+      <header id="main-head"></header>
+      <div id="main-body"></div>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+  <div id="audio-root" hidden></div>
+
+  <script src="../node_modules/peerjs/dist/peerjs.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

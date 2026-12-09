@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<title>PenisCrunsher Overlay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff; user-select: none; -webkit-font-smoothing: antialiased; }
+  #panel { position: fixed; min-width: 230px; max-width: 300px; padding: 10px; border-radius: 16px; background: linear-gradient(160deg, rgba(20, 14, 34, .72), rgba(8, 8, 14, .62)); backdrop-filter: blur(14px); border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 10px 40px -10px rgba(0, 0, 0, .7), inset 0 1px 0 rgba(255, 255, 255, .06); opacity: 0; transform: translateY(-6px) scale(.98); transition: opacity .25s, transform .25s; }
+  #panel.show { opacity: 1; transform: none; }
+  body.top-left #panel { top: 18px; left: 18px; }
+  body.top-right #panel { top: 18px; right: 18px; }
+  body.bottom-left #panel { bottom: 18px; left: 18px; }
+  body.bottom-right #panel { bottom: 18px; right: 18px; }
+  .ph { display: flex; align-items: center; gap: 8px; padding: 0 2px 8px; margin-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, .07); }
+  .logo { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, #ff3d7f, #b23cff 55%, #6d5cff); display: grid; place-items: center; font: 900 9px "Segoe UI Variable Display", "Segoe UI", sans-serif; box-shadow: 0 0 14px rgba(255, 61, 127, .55); flex-shrink: 0; }
+  .ph-text { min-width: 0; flex: 1; }
+  .ph-room { font-weight: 700; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ph-time { font-size: 11px; color: rgba(255, 255, 255, .55); font-variant-numeric: tabular-nums; }
+  .sig { display: flex; gap: 2px; align-items: flex-end; height: 12px; }
+  .sig i { width: 3px; border-radius: 1px; background: #23d18b; }
+  .row { display: flex; align-items: center; gap: 9px; padding: 4px 4px; border-radius: 10px; transition: background .15s; }
+  .row.speaking { background: rgba(35, 209, 139, .12); }
+  .av { position: relative; width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center; font: 700 11px "Segoe UI Variable Display", "Segoe UI", sans-serif; transition: box-shadow .12s, transform .12s; }
+  .av img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+  .speaking .av { box-shadow: 0 0 0 2px #0b0b12, 0 0 0 4px #23d18b, 0 0 18px rgba(35, 209, 139, .8); transform: scale(1.06); }
+  .name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+  .row:not(.speaking) .name { color: rgba(255, 255, 255, .82); }
+  .me-tag { font-weight: 400; color: rgba(255, 255, 255, .45); }
+  .ic { width: 15px; height: 15px; color: #ff4d5e; flex-shrink: 0; }
+  .live { font: 800 9px/1 "Segoe UI", sans-serif; background: #ff4d5e; padding: 3px 5px; border-radius: 4px; letter-spacing: .5px; animation: pulse 1.6s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 10px rgba(255, 77, 94, .9); } }
+  .stream { margin-top: 8px; padding: 7px 9px; border-radius: 10px; background: rgba(255, 77, 94, .14); border: 1px solid rgba(255, 77, 94, .3); display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+  .stream b { font: 600 11px Consolas, monospace; color: #ffd0d5; font-variant-numeric: tabular-nums; }
+  .watch { margin-top: 6px; font-size: 11px; color: rgba(255, 255, 255, .6); padding: 0 4px; }
+  .by { margin-top: 8px; text-align: right; font-size: 9.5px; letter-spacing: .5px; color: rgba(255, 255, 255, .3); }
+  .by b { background: linear-gradient(90deg, #ff3d7f, #b23cff); -webkit-background-clip: text; color: transparent; }
+
+  #toasts { position: fixed; display: flex; flex-direction: column; gap: 8px; width: 330px; }
+  body.top-left #toasts, body.bottom-left #toasts { right: 18px; }
+  body.top-right #toasts, body.bottom-right #toasts { left: 18px; }
+  body.top-left #toasts, body.top-right #toasts { bottom: 70px; flex-direction: column-reverse; }
+  body.bottom-left #toasts, body.bottom-right #toasts { top: 18px; }
+  .toast { display: flex; gap: 10px; padding: 10px 12px; border-radius: 14px; background: linear-gradient(160deg, rgba(24, 16, 40, .86), rgba(10, 10, 16, .82)); backdrop-filter: blur(14px); border: 1px solid rgba(255, 255, 255, .08); border-left: 3px solid var(--ac, #ff3d7f); box-shadow: 0 10px 30px -10px rgba(0, 0, 0, .8); opacity: 0; transform: translateX(20px); transition: opacity .3s, transform .3s; }
+  .toast.show { opacity: 1; transform: none; }
+  .toast .av { width: 36px; height: 36px; }
+  .t-body { min-width: 0; flex: 1; }
+  .t-name { font-weight: 700; font-size: 13px; }
+  .t-where { font-weight: 400; color: rgba(255, 255, 255, .5); font-size: 11.5px; }
+  .t-text { color: rgba(255, 255, 255, .85); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+</style>
+</head>
+<body class="top-left">
+  <div id="panel"></div>
+  <div id="toasts"></div>
+  <script src="overlay.js"></script>
+</body>
+</html>
