@@ -6,6 +6,7 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { execFile } = require('child_process');
 
 // Streams sollen auch im Hintergrund / minimiert flüssig weiterlaufen
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -219,6 +220,64 @@ ipcMain.on('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); }
 ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
 ipcMain.handle('app-version', () => app.getVersion());
 
+// ---------- „Spielt gerade“: laufende Spiele erkennen ----------
+const GAMES = {
+  'fortniteclient-win64-shipping.exe': 'Fortnite', 'valorant-win64-shipping.exe': 'VALORANT', 'cs2.exe': 'Counter-Strike 2',
+  'csgo.exe': 'CS:GO', 'robloxplayerbeta.exe': 'Roblox', 'gta5.exe': 'GTA V', 'gta5_enhanced.exe': 'GTA V', 'playgtav.exe': 'GTA V',
+  'fivem.exe': 'FiveM', 'fivem_gtaprocess.exe': 'FiveM', 'fivem_b3095_gtaprocess.exe': 'FiveM', 'r5apex.exe': 'Apex Legends',
+  'r5apex_dx12.exe': 'Apex Legends', 'league of legends.exe': 'League of Legends', 'minecraft.windows.exe': 'Minecraft',
+  'rocketleague.exe': 'Rocket League', 'cod.exe': 'Call of Duty', 'modernwarfare.exe': 'Call of Duty', 'blackops6.exe': 'Call of Duty: Black Ops 6',
+  'overwatch.exe': 'Overwatch 2', 'rainbowsix.exe': 'Rainbow Six Siege', 'rainbowsix_be.exe': 'Rainbow Six Siege', 'rainbowsix_vulkan.exe': 'Rainbow Six Siege',
+  'eldenring.exe': 'Elden Ring', 'fc25.exe': 'EA SPORTS FC 25', 'fc26.exe': 'EA SPORTS FC 26', 'dota2.exe': 'Dota 2', 'tslgame.exe': 'PUBG',
+  'destiny2.exe': 'Destiny 2', 'cyberpunk2077.exe': 'Cyberpunk 2077', 'rdr2.exe': 'Red Dead Redemption 2', 'eurotrucks2.exe': 'Euro Truck Simulator 2',
+  'discovery.exe': 'THE FINALS', 'deadlock.exe': 'Deadlock', 'marvel-win64-shipping.exe': 'Marvel Rivals', 'forzahorizon5.exe': 'Forza Horizon 5',
+  'helldivers2.exe': 'Helldivers 2', 'palworld-win64-shipping.exe': 'Palworld', 'lethal company.exe': 'Lethal Company', 'among us.exe': 'Among Us',
+  'osu!.exe': 'osu!', 'aimlab_tb.exe': 'Aim Lab', 'fallguys_client_game.exe': 'Fall Guys', 'brawlhalla.exe': 'Brawlhalla',
+  'bf2042.exe': 'Battlefield 2042', 'bf6.exe': 'Battlefield 6', 'rustclient.exe': 'Rust', 'valheim.exe': 'Valheim', 'terraria.exe': 'Terraria',
+  'stardew valley.exe': 'Stardew Valley', 'geometrydash.exe': 'Geometry Dash', 'fragpunk.exe': 'FragPunk', 'deltaforce-win64-shipping.exe': 'Delta Force',
+  'escapefromtarkov.exe': 'Escape from Tarkov', 'arc raiders.exe': 'ARC Raiders', 'pioneergame.exe': 'ARC Raiders', 'hogwartslegacy.exe': 'Hogwarts Legacy',
+  'sonsoftheforest.exe': 'Sons of the Forest', 'phasmophobia.exe': 'Phasmophobia', 'r6-siege.exe': 'Rainbow Six Siege', 'nba2k25.exe': 'NBA 2K25',
+  'nba2k26.exe': 'NBA 2K26', 'f1_25.exe': 'F1 25', 'dbd.exe': 'Dead by Daylight', 'deadbydaylight-win64-shipping.exe': 'Dead by Daylight',
+  'warframe.x64.exe': 'Warframe', 'pathofexile.exe': 'Path of Exile', 'pathofexile2.exe': 'Path of Exile 2', 'smite2.exe': 'SMITE 2',
+  'beamng.drive.exe': 'BeamNG.drive', 'assettocorsa.exe': 'Assetto Corsa', 'acs.exe': 'Assetto Corsa', 'theforest.exe': 'The Forest'
+};
+let customGames = {};
+let currentGame = null;
+ipcMain.on('custom-games', (_e, list) => {
+  customGames = {};
+  if (Array.isArray(list)) for (const g of list) if (g && g.exe && g.name) customGames[String(g.exe).toLowerCase()] = String(g.name).slice(0, 60);
+  scanGames();
+});
+function scanGames() {
+  if (process.platform !== 'win32') return;
+  execFile('tasklist', ['/fo', 'csv', '/nh'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+    if (err || !out) return;
+    let found = null;
+    for (const line of out.split(/\r?\n/)) {
+      const m = /^"([^"]+)"/.exec(line);
+      if (!m) continue;
+      const exe = m[1].toLowerCase();
+      const name = customGames[exe] || GAMES[exe];
+      if (name) { found = name; break; }
+    }
+    const prev = currentGame && currentGame.name;
+    if (found !== prev) {
+      currentGame = found ? { name: found, since: Date.now() } : null;
+      if (win && !win.isDestroyed()) win.webContents.send('activity', currentGame);
+    }
+  });
+}
+ipcMain.handle('get-activity', () => currentGame);
+ipcMain.handle('running-apps', () => new Promise((resolve) => {
+  if (process.platform !== 'win32') return resolve([]);
+  execFile('tasklist', ['/fo', 'csv', '/nh'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+    if (err || !out) return resolve([]);
+    const set = new Set();
+    for (const line of out.split(/\r?\n/)) { const m = /^"([^"]+\.exe)"/i.exec(line); if (m) set.add(m[1]); }
+    resolve(Array.from(set).sort((a, b) => a.localeCompare(b)));
+  });
+}));
+
 // ---------- Start ----------
 app.on('second-instance', () => {
   if (win) {
@@ -252,6 +311,8 @@ app.whenReady().then(() => {
 
   createWindow();
   createOverlay();
+  setTimeout(scanGames, 4000);
+  setInterval(scanGames, 15000);
 
   globalShortcut.register('CommandOrControl+Shift+O', () => setOverlayVisible(!overlayEnabled));
   globalShortcut.register('CommandOrControl+Shift+M', () => win && win.webContents.send('hotkey', 'mute'));
