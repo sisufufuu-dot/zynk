@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: windows-build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
@@ -36,17 +40,17 @@ jobs:
       - name: EXE als Download speichern
         uses: actions/upload-artifact@v4
         with:
-          name: PenisCrunsher-${{ steps.ver.outputs.version }}
+          name: Zynk-${{ steps.ver.outputs.version }}
           path: dist/*.exe
 
       - name: Release veröffentlichen (für Freunde zum Runterladen)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: PenisCrunsher ${{ steps.ver.outputs.version }}
+          name: Zynk ${{ steps.ver.outputs.version }}
           body: |
-            **PenisCrunsher** – powered by xu
-            - `PenisCrunsher-Setup-…exe` = Installer (empfohlen)
-            - `PenisCrunsher-Portable-…exe` = ohne Installation starten
+            **Zynk** – powered by Siad & Anton
+            - `Zynk-Setup-…exe` = Installer (empfohlen)
+            - `Zynk-Portable-…exe` = ohne Installation starten
           files: dist/*.exe
           make_latest: true
