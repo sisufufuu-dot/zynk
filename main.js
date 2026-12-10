@@ -10,6 +10,27 @@ const { execFile } = require('child_process');
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch (_) { autoUpdater = null; }
 
+// ---------- Sicherheit: nur die eigenen Zynk-Seiten dürfen mit dem Hauptprozess reden ----------
+const APP_SRC = path.join(__dirname, 'src').replace(/\\/g, '/').toLowerCase();
+function trustedSender(e) {
+  try {
+    const u = new URL(e.senderFrame ? e.senderFrame.url : '');
+    if (u.protocol !== 'file:') return false;
+    const p = decodeURIComponent(u.pathname).replace(/\\/g, '/').toLowerCase().replace(/^\/(?=[a-z]:)/, '');
+    return p.startsWith(APP_SRC + '/');
+  } catch (_) { return false; }
+}
+{
+  const h = ipcMain.handle.bind(ipcMain), o = ipcMain.on.bind(ipcMain);
+  ipcMain.handle = (ch, fn) => h(ch, (e, ...a) => { if (!trustedSender(e)) throw new Error('Zugriff verweigert'); return fn(e, ...a); });
+  ipcMain.on = (ch, fn) => o(ch, (e, ...a) => { if (!trustedSender(e)) { e.returnValue = null; return; } return fn(e, ...a); });
+}
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (ev, url) => { if (!url.startsWith('file://')) ev.preventDefault(); });
+});
+
 // Streams sollen auch im Hintergrund / minimiert flüssig weiterlaufen
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -96,6 +117,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
       backgroundThrottling: false,
       spellcheck: false
     }
@@ -104,16 +128,9 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
 
   // Links im Chat im normalen Browser öffnen
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('file://')) {
-      e.preventDefault();
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-    }
-  });
+  // Links öffnet nur die Oberfläche selbst (nach Nachfrage) über open-external
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) e.preventDefault(); });
   win.on('focus', () => win.flashFrame(false));
   win.on('closed', () => {
     win = null;
@@ -144,6 +161,9 @@ function createOverlay() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
       backgroundThrottling: false
     }
   });
@@ -271,12 +291,17 @@ ipcMain.handle('file-end', (_e, fid, ok) => {
   try { fs.closeSync(w.fd); } catch (_) {}
   if (!ok) { try { fs.unlinkSync(w.part); } catch (_) {} return null; }
   fs.renameSync(w.part, w.final);
+  // Für Windows als „aus dem Internet“ markieren, damit SmartScreen/Virenschutz die Datei prüfen
+  if (process.platform === 'win32') { try { fs.writeFileSync(w.final + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n'); } catch (_) {} }
   return { path: w.final, bytes: w.bytes };
 });
 ipcMain.on('file-open', (_e, p) => { p = String(p); if (fs.existsSync(p)) shell.openPath(p); });
 ipcMain.on('file-show', (_e, p) => { p = String(p); if (fs.existsSync(p)) shell.showItemInFolder(p); else shell.openPath(zynkDownloads()); });
 
-ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
+ipcMain.on('open-external', (_e, url) => {
+  url = String(url || '');
+  if (/^https?:\/\//i.test(url) || /^spotify:(search|track):[^\s"'<>]{1,200}$/i.test(url)) shell.openExternal(url);
+});
 ipcMain.handle('app-version', () => app.getVersion());
 
 // ---------- „Spielt gerade“: laufende Spiele erkennen ----------
@@ -327,6 +352,36 @@ function scanGames() {
   });
 }
 ipcMain.handle('get-activity', () => currentGame);
+
+// ---------- Spotify: liest aus dem Fenstertitel der Spotify-App, was gerade läuft ----------
+let spotifyOn = false, nowPlaying = null, spotifyRunning = false;
+const SPOTIFY_IDLE = /^(spotify( premium| free)?|n\/a|angleHiddenWindow|gdi\+ window.*|default ime|msctfime ui|chrome legacy window)$/i;
+function scanSpotify() {
+  if (!spotifyOn || process.platform !== 'win32') return;
+  execFile('tasklist', ['/v', '/fo', 'csv', '/nh', '/fi', 'imagename eq Spotify.exe'], { windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, out) => {
+    if (err || !out) return;
+    let track = null, running = false;
+    for (const line of out.split(/\r?\n/)) {
+      const cols = line.match(/"([^"]*)"/g);
+      if (!cols || cols.length < 9) continue;
+      running = true;
+      const title = cols[cols.length - 1].slice(1, -1).trim();
+      if (!title || SPOTIFY_IDLE.test(title)) continue;
+      const i = title.indexOf(' - ');
+      if (i > 0) { track = { artist: title.slice(0, i).trim().slice(0, 80), title: title.slice(i + 3).trim().slice(0, 120) }; break; }
+    }
+    spotifyRunning = running;
+    const key = track ? track.artist + '|' + track.title : '';
+    const prev = nowPlaying ? nowPlaying.artist + '|' + nowPlaying.title : '';
+    if (key !== prev) {
+      nowPlaying = track ? Object.assign(track, { since: Date.now() }) : null;
+      if (win && !win.isDestroyed()) win.webContents.send('spotify', { running, track: nowPlaying });
+    }
+  });
+}
+setInterval(scanSpotify, 5000);
+ipcMain.handle('spotify-enable', (_e, on) => { spotifyOn = !!on; if (!spotifyOn) nowPlaying = null; else scanSpotify(); return { running: spotifyRunning, track: nowPlaying }; });
+ipcMain.handle('spotify-state', () => ({ running: spotifyRunning, track: nowPlaying }));
 
 // ---------- Auto-Update (über GitHub Releases) ----------
 const isPortable = !!process.env.PORTABLE_EXECUTABLE_DIR;

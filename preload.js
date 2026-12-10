@@ -34,9 +34,11 @@ contextBridge.exposeInMainWorld('api', {
   fileOpen: (p) => ipcRenderer.send('file-open', p),
   fileShow: (p) => ipcRenderer.send('file-show', p),
   fileExists: (p) => ipcRenderer.invoke('file-exists', p),
+  spotifyEnable: (on) => ipcRenderer.invoke('spotify-enable', on),
+  spotifyState: () => ipcRenderer.invoke('spotify-state'),
 
   on: (channel, fn) => {
-    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config', 'overlay-stats', 'overlay-levels', 'activity', 'update-status'];
+    const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config', 'overlay-stats', 'overlay-levels', 'activity', 'update-status', 'spotify'];
     if (!ok.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => fn(data));
   }
