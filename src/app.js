@@ -118,6 +118,10 @@ const ICON_PATHS = {
   pause: '<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/>',
   pad: '<path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.3 5H6.7a4 4 0 0 0-4 3.6L2 15.4A3 3 0 0 0 5 19c1 0 1.9-.5 2.5-1.3L9 16h6l1.5 1.7c.6.8 1.5 1.3 2.5 1.3a3 3 0 0 0 3-3.6l-.7-6.8A4 4 0 0 0 17.3 5z"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  clip: '<path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>'
 };
 const LOGO = (size = 20) => `<svg width="${size}" height="${size}" viewBox="0 0 64 64"><defs><linearGradient id="zgz${size}" x1="0" y1="0" x2=".4" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#cdcdd4"/><stop offset=".7" stop-color="#8c8c96"/><stop offset="1" stop-color="#ececf0"/></linearGradient><linearGradient id="zgr${size}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7a7a82"/><stop offset=".5" stop-color="#28282e"/><stop offset="1" stop-color="#96969e"/></linearGradient></defs><rect x="2.5" y="2.5" width="59" height="59" rx="16" fill="#0d0d10" stroke="url(#zgr${size})" stroke-width="2"/><path d="M17.5 15.3h30v6L29.5 33.3h12L23.5 50.3l4-12h-11v-5l17-12h-16z" fill="url(#zgz${size})"/></svg>`;
@@ -342,7 +346,7 @@ function startPeer() {
     }
   });
   peer.on('open', () => { setNet('online'); connectAll(); renderAll(); });
-  peer.on('connection', (c) => setupConn(c));
+  peer.on('connection', (c) => { if (c.metadata && c.metadata.ft) return serveFile(c); setupConn(c); });
   peer.on('call', onIncomingCall);
   peer.on('disconnected', () => {
     setNet('reconnecting');
@@ -412,6 +416,8 @@ function wantedPeers() {
   const s = new Set([...Object.keys(friends), ...Object.keys(outgoing), ...Object.keys(pending)]);
   for (const g of Object.values(groups)) for (const m of g.members) s.add(m);
   for (const e of outbox) s.add(e.to);
+  for (const r of relayBox) s.add(r.to);
+  for (const d of relayDone) s.add(d.origin);
   s.delete(me.id);
   return s;
 }
@@ -485,6 +491,7 @@ setInterval(() => { const now = Date.now(); for (const [k, b] of chunkBuf) if (n
 function setupConn(c) {
   c.on('open', () => {
     connecting.delete(c.peer);
+    if (isBanned(c.peer)) { try { c.close(); } catch (_) {} return; }
     c._last = Date.now();
     if (!connSets.has(c.peer)) connSets.set(c.peer, new Set());
     const set = connSets.get(c.peer);
@@ -502,6 +509,9 @@ function setupConn(c) {
     } catch (_) {}
     if (!others.length) {
       flushOutbox(c.peer);
+      deliverRelayed(c.peer);
+      shareOwnerCmds(c.peer);
+      flushRelayDone(c.peer);
       syncGroupsWith(c.peer);
       if (room && roomPeers(room.key).includes(c.peer)) send(c.peer, { t: 'call-join', room: room.key, state: myCallState() });
     }
@@ -564,7 +574,11 @@ function publicProfile() {
   return {
     id: me.id, name: me.name, bio: me.bio || '', customStatus: me.customStatus || '',
     status: me.status, accent: me.accent, bannerColor: me.bannerColor, since: me.since,
-    activity: settings.showActivity && me.activity ? me.activity : null
+    activity: settings.showActivity && me.activity ? me.activity : null,
+    ek: myKeys ? myKeys.pub : null,
+    ver: APP_VER,
+    nameFx: cleanNameFx(me.nameFx),
+    profileFx: cleanProfileFx(me.profileFx)
   };
 }
 function cleanActivity(a) {
@@ -611,6 +625,10 @@ function cleanProfile(p, from) {
     bannerColor: isHex(p.bannerColor) ? p.bannerColor : '#1c1c20',
     since: typeof p.since === 'number' ? p.since : Date.now(),
     activity: cleanActivity(p.activity),
+    ek: typeof p.ek === 'string' && p.ek.length < 200 ? p.ek : (old.ek || null),
+    ver: str(p.ver, 12),
+    nameFx: cleanNameFx(p.nameFx),
+    profileFx: cleanProfileFx(p.profileFx),
     avatar: old.avatar || null,
     banner: old.banner || null
   };
@@ -653,7 +671,10 @@ setInterval(() => {
   for (const e of outbox) {
     if (now - (e.sent || 0) < 5000) continue;
     if (isConnected(e.to)) { if (send(e.to, wire(e.payload))) e.sent = now; }
-    else connectTo(e.to);
+    else {
+      connectTo(e.to);
+      if (now - e.ts > 6000 && RELAYABLE.has(e.payload.t)) tryRelay(e);
+    }
   }
 }, 2500);
 function flushOutbox(to) {
@@ -686,6 +707,7 @@ const typing = {}; // chatKey -> { peerId: ts }
 
 function handle(from, m) {
   if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
+  if (m.t !== 'owner' && isBanned(from)) return;
   switch (m.t) {
     case 'hello': {
       const p = cleanProfile(m.profile, from);
@@ -763,6 +785,12 @@ function handle(from, m) {
     case 'ack':
       onAck(from, m.id);
       break;
+    case 'relay-put': onRelayPut(from, m); break;
+    case 'owner': onOwnerMsg(from, m); break;
+    case 'census-r': onCensusReply(from, m); break;
+    case 'relayed': onRelayed(from, m); break;
+    case 'relay-ack': onRelayAck(from, m); break;
+    case 'relay-done': onRelayDone(from, m); break;
     case 'mop': {
       const key = m.g ? `g:${m.g}:${m.c}` : 'dm:' + from;
       if (m.g) { const g = groups[m.g]; if (!g || !g.members.includes(from)) break; }
@@ -823,10 +851,13 @@ function cleanMsg(m, from) {
   const text = str(m.text, 4000);
   const img = isImg(m.img, 240000) ? m.img : null;
   const voice = cleanVoice(m.voice);
-  if (!text.trim() && !img && !voice) return null;
+  const file = cleanFile(m.file);
+  if (!text.trim() && !img && !voice && !file) return null;
   let ts = typeof m.ts === 'number' ? m.ts : Date.now();
   if (ts > Date.now() + 60000) ts = Date.now();
-  return { id: str(m.id, 40) || uid(), from, text, img, voice, ts };
+  const o = { id: str(m.id, 40) || uid(), from, text, img, voice, ts };
+  if (file) o.file = file;
+  return o;
 }
 
 // =====================================================================
@@ -879,7 +910,7 @@ function receiveMsg(key, msg) {
   }
   if (!visible) {
     const where = key.startsWith('g:') ? chatTitle(key) : null;
-    const body = msg.text ? msg.text.slice(0, 140) : msg.voice ? '🎤 Sprachnachricht' : '📷 Bild';
+    const body = msg.text ? msg.text.slice(0, 140) : msg.file ? '📎 ' + msg.file.name : msg.voice ? '🎤 Sprachnachricht' : '📷 Bild';
     sfx('msg');
     notify(where ? `${nameOf(msg.from)} (${where})` : nameOf(msg.from), body, person(msg.from).avatar, key);
     if (!document.hasFocus()) {
@@ -915,20 +946,29 @@ function sendChat() {
   const input = $('#input');
   if (!input) return;
   const text = input.value.replace(/\s+$/, '');
-  if (!text.trim() && !pendingImg) return;
+  if (!text.trim() && !pendingImg && !pendingFile) return;
   const id = uid();
   const ts = Date.now();
   const img = pendingImg;
+  let file;
+  if (pendingFile) {
+    const fid = uid().replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 24) + Math.random().toString(36).slice(2, 8);
+    myFiles[fid] = { path: pendingFile.path, name: pendingFile.name, size: pendingFile.size, ts };
+    save('myfiles', myFiles);
+    file = { fid, name: pendingFile.name, size: pendingFile.size };
+  }
+  const extra = file ? { file } : {};
   if (view.type === 'dm') {
     if (!friends[view.peer]) return toast('Ihr seid keine Freunde mehr');
-    pushMsg('dm:' + view.peer, { id, from: me.id, text, img, ts, pending: true });
-    queue(view.peer, { t: 'dm', id, text, img, ts });
+    pushMsg('dm:' + view.peer, Object.assign({ id, from: me.id, text, img, ts, pending: true }, extra));
+    queue(view.peer, Object.assign({ t: 'dm', id, text, img, ts }, extra));
   } else if (view.type === 'group') {
     const g = groups[view.gid];
     if (!g) return;
-    pushMsg(`g:${g.id}:${view.cid}`, { id, from: me.id, text, img, ts });
-    for (const mid of g.members) if (mid !== me.id) queue(mid, { t: 'gmsg', g: g.id, c: view.cid, id, text, img, ts });
+    pushMsg(`g:${g.id}:${view.cid}`, Object.assign({ id, from: me.id, text, img, ts }, extra));
+    for (const mid of g.members) if (mid !== me.id) queue(mid, Object.assign({ t: 'gmsg', g: g.id, c: view.cid, id, text, img, ts }, extra));
   }
+  pendingFile = null;
   input.value = '';
   autoGrow(input);
   pendingImg = null;
@@ -1721,7 +1761,7 @@ function avatarHTML(p, size = 40, statusId = null) {
     const st = statusOf(statusId);
     dot = `<i class="sdot s-${st}" title="${STATUS[st].label}"></i>`;
   }
-  return `<div class="avatar" data-speak="${esc(p && p.id)}" style="width:${size}px;height:${size}px;--ac:${color}">${inner}${dot}</div>`;
+  return `<div class="avatar${ringClass(p)}" data-speak="${esc(p && p.id)}" style="width:${size}px;height:${size}px;--ac:${color}${p && p.profileFx ? ';--rc:' + p.profileFx.c : ''}">${inner}${dot}</div>`;
 }
 
 let renderPending = false;
@@ -1807,7 +1847,7 @@ function renderSidebar() {
       const inCall = presence(roomKeyDM(id)).size > 0 || (room && room.key === roomKeyDM(id));
       return `<button class="dm-item ${view.type === 'dm' && view.peer === id ? 'active' : ''} ${u ? 'unread' : ''}" data-act="open-dm" data-id="${id}">
         ${avatarHTML(p, 34, id)}
-        <div class="dm-text"><b>${esc(p.name)}</b><small>${inCall ? `${I('speaker', 12)} Im Anruf` : subLine(id)}</small></div>
+        <div class="dm-text"><b>${nameHTML(p)}</b><small>${inCall ? `${I('speaker', 12)} Im Anruf` : subLine(id)}</small></div>
         ${u ? `<i class="badge sm">${u}</i>` : ''}
       </button>`;
     }).join('') : `<div class="empty-hint">Noch keine Freunde.<br>Teile deinen Freundescode!</div>`}`;
@@ -1894,7 +1934,7 @@ function renderFriendsPage() {
     const p = person(id);
     return `<div class="friend-row" data-act="profile" data-id="${id}">
       ${avatarHTML(p, 40, id)}
-      <div class="fr-text"><b>${esc(p.name)}</b><small>${subLine(id)}</small></div>
+      <div class="fr-text"><b>${nameHTML(p)}</b><small>${subLine(id)}</small></div>
       <div class="fr-actions">${actions}</div>
     </div>`;
   };
@@ -1935,7 +1975,7 @@ function activeNowHTML() {
     for (const [k, map] of roomPresence) if (map.has(id)) { call = k; break; }
     if (!a && !call) continue;
     items.push(`<div class="an-card" data-act="profile" data-id="${id}">
-      <div class="an-top">${avatarHTML(person(id), 36, id)}<div class="an-text"><b>${esc(nameOf(id))}</b><small>${a ? 'Spielt gerade' : 'Im Sprachchat'}</small></div></div>
+      <div class="an-top">${avatarHTML(person(id), 36, id)}<div class="an-text"><b>${nameHTML(person(id))}</b><small>${a ? 'Spielt gerade' : 'Im Sprachchat'}</small></div></div>
       ${a ? `<div class="an-game"><div class="game-ico sm">${I('pad', 18)}</div><div><b>${esc(a.name)}</b><small>${sinceStr(a.since)}</small></div></div>` : ''}
       ${call ? `<div class="an-call">${I('speaker', 14)} ${esc(roomLabel(call))}</div>` : ''}
     </div>`);
@@ -1950,7 +1990,7 @@ function renderChatView(force) {
   const p = isDM ? person(view.peer) : null;
   const inThisCall = isDM && room && room.key === roomKeyDM(view.peer);
   $('#main-head').innerHTML = isDM ? `
-    <div class="head-title clickable" data-act="profile" data-id="${p.id}">${avatarHTML(p, 28, p.id)}<b>${esc(p.name)}</b><small class="muted">${esc(p.customStatus || '')}</small></div>
+    <div class="head-title clickable" data-act="profile" data-id="${p.id}">${avatarHTML(p, 28, p.id)}<b>${nameHTML(p)}</b><small class="muted">${esc(p.customStatus || '')}</small></div>
     <div class="head-actions">
       ${inThisCall ? '' : `<button class="icon-btn" data-act="call" data-id="${p.id}" title="Sprachanruf starten">${I('phone')}</button>`}
       <button class="icon-btn" data-act="call-share" data-id="${p.id}" title="Anrufen und Bildschirm streamen">${I('screen')}</button>
@@ -1969,8 +2009,10 @@ function renderChatView(force) {
           <div id="stage-slot"></div>
           <div id="msgs" class="msgs"></div>
           <div id="typing" class="typing"></div>
+          <div id="offline-note"></div>
           <div id="attach-preview"></div>
           <form class="composer" data-form="send">
+            <button type="button" class="icon-btn" data-act="attach-file" title="Datei senden (auch .exe, bis 4 GB)">${I('clip')}</button>
             <button type="button" class="icon-btn" data-act="attach" title="Bild senden">${I('image')}</button>
             <textarea id="input" rows="1" placeholder="${esc(placeholder)}" maxlength="4000"></textarea>
             <button type="button" class="icon-btn" data-act="emoji" title="Emoji">${I('smile')}</button>
@@ -2042,7 +2084,7 @@ function renderSideCol() {
   const on = g.members.filter((id) => isOnline(id));
   const off = g.members.filter((id) => !isOnline(id));
   const row = (id) => `<div class="member ${isOnline(id) ? '' : 'off'}" data-act="profile" data-id="${id}">
-    ${avatarHTML(person(id), 32, id)}<div class="mem-text"><span>${esc(nameOf(id))}</span>${activityOf(id) ? `<small>${subLine(id)}</small>` : ''}</div>${g.owner === id ? `<i class="crown" title="Besitzer">${I('crown', 14)}</i>` : ''}
+    ${avatarHTML(person(id), 32, id)}<div class="mem-text"><span>${nameHTML(person(id))}</span>${activityOf(id) ? `<small>${subLine(id)}</small>` : ''}</div>${g.owner === id ? `<i class="crown" title="Besitzer">${I('crown', 14)}</i>` : ''}
   </div>`;
   el.innerHTML = `<div class="members">
     <div class="list-title">Online — ${on.length}</div>${on.map(row).join('')}
@@ -2057,9 +2099,10 @@ function profileCardHTML(id, compact, noActions) {
   const banner = p.banner ? `background-image:url('${imgURL(p.banner)}')` : `background:linear-gradient(135deg, ${esc(p.bannerColor || '#1c1c20')}, #0a0a0c)`;
   return `<div class="pcard ${compact ? 'compact' : ''}" style="--ac:${esc(p.accent || hashColor(id))}">
     <div class="pc-banner" style="${banner}"></div>
+    ${profileFxHTML(p)}
     <div class="pc-avatar">${avatarHTML(p, compact ? 80 : 92, id)}</div>
     <div class="pc-body">
-      <h3>${esc(p.name)}</h3>
+      <h3>${nameHTML(p)}</h3>
       <div class="pc-status"><i class="sdot inline s-${st}"></i>${STATUS[st].label}${p.customStatus ? ' • ' + esc(p.customStatus) : ''}</div>
       ${activityOf(id) ? `<div class="pc-sec"><small>SPIELT GERADE</small><div class="game-card"><div class="game-ico">${I('pad', 26)}</div><div><b>${esc(activityOf(id).name)}</b><span>${sinceStr(activityOf(id).since)}</span></div></div></div>` : ''}
       ${p.bio ? `<div class="pc-sec"><small>ÜBER MICH</small><p>${fmtText(p.bio)}</p></div>` : ''}
@@ -2083,8 +2126,14 @@ function renderMessages(toBottom) {
   if (!box || !key) return;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const all = chatMsgs(key);
+  const note = $('#offline-note');
+  if (note) {
+    const off = view.type === 'dm' && friends[view.peer] && !isConnected(view.peer);
+    const html = off ? `<div class="offline-note">${I('clock', 14)}<span><b>${nameHTML(person(view.peer))}</b> ist offline – schreib trotzdem. Deine Nachrichten kommen an, sobald er online ist, notfalls über gemeinsame Freunde.</span></div>` : '';
+    if (note.innerHTML !== html) note.innerHTML = html;
+  }
   if (editingId && !toBottom) return;
-  const sig = key + '|' + (chatVer[key] || 0) + '|' + all.length + '|' + msgLimit + '|' + peopleVer;
+  const sig = key + '|' + (chatVer[key] || 0) + '|' + all.length + '|' + msgLimit + '|' + peopleVer + '|' + (view.type === 'dm' ? isConnected(view.peer) : '');
   if (!toBottom && sig === lastMsgSig && box.childElementCount) { markRead(); return; }
   lastMsgSig = sig;
   const msgs = all.length > msgLimit ? all.slice(-msgLimit) : all;
@@ -2093,7 +2142,7 @@ function renderMessages(toBottom) {
     html += `<div class="more-msgs"><button class="btn ghost" data-act="more-msgs">Ältere Nachrichten laden (${all.length - msgLimit})</button></div>`;
   } else if (view.type === 'dm') {
     const p = person(view.peer);
-    html += `<div class="chat-intro">${avatarHTML(p, 80)}<h1>${esc(p.name)}</h1><p class="muted">Das ist der Anfang eures Chats. Alles läuft direkt zwischen euren PCs.</p></div>`;
+    html += `<div class="chat-intro">${avatarHTML(p, 80)}<h1>${nameHTML(p)}</h1><p class="muted">Das ist der Anfang eures Chats. Alles läuft direkt zwischen euren PCs.</p></div>`;
   } else {
     const ch = channelOf(view.gid, view.cid);
     html += `<div class="chat-intro"><div class="intro-hash">${I('hash', 40)}</div><h1>Willkommen in #${esc(ch.name)}!</h1><p class="muted">Das ist der Anfang dieses Kanals.</p></div>`;
@@ -2108,14 +2157,14 @@ function renderMessages(toBottom) {
     const im = msgImg(m);
     const own = m.from === me.id;
     const tools = `<div class="m-tools">${m.text ? `<button class="icon-btn sm" data-act="copy-msg" data-id="${esc(m.id)}" title="Text kopieren">${I('copy', 14)}</button>` : ''}${own && m.text ? `<button class="icon-btn sm" data-act="edit-msg" data-id="${esc(m.id)}" title="Bearbeiten">${I('edit', 14)}</button>` : ''}<button class="icon-btn sm danger" data-act="del-msg" data-id="${esc(m.id)}" title="${own ? 'Für alle löschen' : 'Für mich löschen'}">${I('trash', 14)}</button></div>`;
-    const body = `${tools}${m.text ? `<div class="m-text">${fmtText(m.text)}${m.edited ? ' <span class="m-edited" title="Bearbeitet">(bearbeitet)</span>' : ''}</div>` : ''}${im ? `<img class="m-img" src="${imgURL(im)}" data-act="lightbox" alt="" loading="lazy">` : ''}${m.voice ? voiceHTML(m) : ''}`;
-    const pend = m.pending ? `<span class="m-pending" title="Wird zugestellt, sobald ${esc(nameOf(view.peer))} online ist">${I('clock', 13)}</span>` : '';
+    const body = `${tools}${m.text ? `<div class="m-text">${fmtText(m.text)}${m.edited ? ' <span class="m-edited" title="Bearbeitet">(bearbeitet)</span>' : ''}</div>` : ''}${im ? `<img class="m-img" src="${imgURL(im)}" data-act="lightbox" alt="" loading="lazy">` : ''}${m.voice ? voiceHTML(m) : ''}${m.file ? fileCardHTML(m) : ''}`;
+    const pend = m.pending ? `<span class="m-pending${m.via ? ' via' : ''}" title="${m.via ? `Unterwegs über ${esc(m.via.map(nameOf).join(', '))} – kommt an, auch wenn du offline gehst` : `Wird zugestellt, sobald ${esc(nameOf(view.peer))} online ist`}">${I('clock', 13)}${m.via ? `<em>über ${esc(nameOf(m.via[0]))}</em>` : ''}</span>` : '';
     if (grouped) {
       html += `<div class="msg cont ${m.pending ? 'is-pending' : ''}" data-mid="${esc(m.id)}"><span class="m-hover-time">${timeStr(m.ts)}</span><div class="m-body">${body}${pend}</div></div>`;
     } else {
       html += `<div class="msg ${m.pending ? 'is-pending' : ''}" data-mid="${esc(m.id)}">
         <div class="m-av" data-act="profile" data-id="${esc(m.from)}">${avatarHTML(p, 42)}</div>
-        <div class="m-body"><div class="m-head"><b data-act="profile" data-id="${esc(m.from)}">${esc(p.name)}</b><small>${day} um ${timeStr(m.ts)}</small>${pend}</div>${body}</div>
+        <div class="m-body"><div class="m-head"><b data-act="profile" data-id="${esc(m.from)}">${nameHTML(p)}</b><small>${day} um ${timeStr(m.ts)}</small>${pend}</div>${body}</div>
       </div>`;
     }
     prev = m;
@@ -2139,7 +2188,8 @@ function renderTyping() {
 function renderAttachPreview() {
   const el = $('#attach-preview');
   if (!el) return;
-  el.innerHTML = pendingImg ? `<div class="attach"><img src="${esc(pendingImg)}" alt=""><button class="icon-btn round danger" data-act="remove-attach" title="Entfernen">${I('x', 16)}</button></div>` : '';
+  el.innerHTML = (pendingImg ? `<div class="attach"><img src="${esc(pendingImg)}" alt=""><button class="icon-btn round danger" data-act="remove-attach" title="Entfernen">${I('x', 16)}</button></div>` : '') +
+    (pendingFile ? `<div class="attach file-attach"><div class="f-ico"><span>${esc(fileExt(pendingFile.name))}</span></div><div class="f-info"><b>${esc(pendingFile.name)}</b><small>${fmtSize(pendingFile.size)} · wird direkt von deinem PC geladen</small></div><button class="icon-btn round danger" data-act="remove-file" title="Entfernen">${I('x', 16)}</button></div>` : '');
 }
 
 function autoGrow(t) {
@@ -2170,7 +2220,7 @@ function renderStage() {
     return `<div class="tile user ${speaking.has(isMe ? 'me' : id) ? 'speaking' : ''}" data-speak="${esc(id)}" style="--ac:${esc(p.accent || hashColor(id))}">
       <div class="tile-bg" ${p.banner ? `style="background-image:url('${imgURL(p.banner)}')"` : ''}></div>
       ${avatarHTML(p, big ? 96 : 72)}
-      <div class="tile-name">${esc(p.name)}${isMe ? ' (du)' : ''} ${st.deaf ? I('headOff', 14) : st.muted ? I('micOff', 14) : ''}</div>
+      <div class="tile-name">${nameHTML(p)}${isMe ? ' (du)' : ''} ${st.deaf ? I('headOff', 14) : st.muted ? I('micOff', 14) : ''}</div>
       ${!isMe && m ? `<input class="vol" type="range" min="0" max="1" step="0.05" value="${m.volume}" data-vol="${esc(id)}" title="Lautstärke">` : ''}
     </div>`;
   };
@@ -2591,6 +2641,8 @@ function openSettings(section = 'profile') {
         <button data-sec="profile">${I('user', 16)} Mein Profil</button>
         <button data-sec="voice">${I('mic', 16)} Sprache & Audio</button>
         <button data-sec="stream">${I('screen', 16)} Streaming</button>
+        ${isOwner() ? `<button data-sec="owner" class="fx-nav own-nav">${I('crown', 16)} Owner-Panel</button>` : ''}
+        <button data-sec="effects" class="fx-nav">${I('sparkle', 16)} Effekte <b class="new-pill">NEU</b></button>
         <button data-sec="design">${I('palette', 16)} Design</button>
         <button data-sec="overlay">${I('layers', 16)} Overlay</button>
         <button data-sec="notify">${I('music', 16)} Sounds</button>
@@ -2618,6 +2670,8 @@ function openSettings(section = 'profile') {
         if (sec === 'overlay') return drawOverlay();
         if (sec === 'notify') return drawNotify();
         if (sec === 'design') return drawDesign();
+        if (sec === 'effects') return drawEffects();
+        if (sec === 'owner' && isOwner()) return ownerPanel(body, () => sec === 'owner');
         if (sec === 'games') return drawGames();
         return drawAbout();
       }
@@ -2676,6 +2730,69 @@ function openSettings(section = 'profile') {
           syncOverlay();
           toast('Profil gespeichert', 'ok');
         });
+      }
+
+      function drawEffects() {
+        const d = {
+          nameFx: Object.assign({ s: 'none', f: '', c1: '#ffffff', c2: '#7d7d86' }, me.nameFx || {}),
+          profileFx: Object.assign({ e: 'none', r: 'none', c: '#ffffff' }, me.profileFx || {})
+        };
+        const tile = (group, key, label, active, inner) => `<button class="fx-tile ${active ? 'on' : ''}" data-g="${group}" data-v="${key}"><div class="fx-demo">${inner}</div><span>${label}</span></button>`;
+        const paint = () => {
+          const fake = Object.assign({}, me, { nameFx: cleanNameFx(d.nameFx), profileFx: cleanProfileFx(d.profileFx) });
+          body.innerHTML = `<h2>Effekte</h2>
+            <p class="muted">Lass deinen Namen leuchten und gib deinem Profil Effekte – alle deine Freunde sehen sie. Komplett gratis.</p>
+            <div class="fx-layout">
+              <div class="fx-opts">
+                <div class="field"><span>NAMENS-EFFEKT</span><div class="fx-grid">${NAME_FX.map(([k, l]) => tile('s', k, l, d.nameFx.s === k, nameHTML({ name: me.name, nameFx: cleanNameFx(Object.assign({}, d.nameFx, { s: k })) || null }))).join('')}</div></div>
+                <div class="field"><span>FARBEN (für Leuchten, Verlauf, Welle, Neon)</span><div class="row"><input type="color" data-c="c1" value="${esc(d.nameFx.c1)}"><input type="color" data-c="c2" value="${esc(d.nameFx.c2)}">
+                  ${[['#ff3b3b', '#ff9a3b'], ['#3dff8b', '#00c2ff'], ['#ff4dd8', '#8a4dff'], ['#ffd23b', '#ff4d4d'], ['#ffffff', '#6d6d76'], ['#00f0ff', '#0050ff']].map(([a, b]) => `<button class="swatch" data-sw="${a},${b}" style="background:linear-gradient(135deg,${a},${b})"></button>`).join('')}</div></div>
+                <div class="field"><span>SCHRIFT</span><div class="fx-chips">${NAME_FONTS.map(([k, l]) => `<button class="chip ${d.nameFx.f === k ? 'on' : ''}" data-g="f" data-v="${k}"><span class="nf-${k || 'x'}">${l}</span></button>`).join('')}</div></div>
+                <div class="field"><span>PROFIL-EFFEKT</span><div class="fx-grid">${PROFILE_FX.map(([k, l]) => tile('e', k, l, d.profileFx.e === k, `<div class="fx-mini">${profileFxHTML({ id: me.id, profileFx: { e: k, r: 'none', c: d.profileFx.c } })}</div>`)).join('')}</div></div>
+                <div class="field"><span>AVATAR-RAHMEN</span><div class="fx-grid">${RINGS.map(([k, l]) => tile('r', k, l, d.profileFx.r === k, avatarHTML(Object.assign({}, me, { profileFx: { e: 'none', r: k, c: d.profileFx.c } }), 44))).join('')}</div></div>
+                <div class="field"><span>EFFEKTFARBE</span><div class="row"><input type="color" data-c="pc" value="${esc(d.profileFx.c)}"><small class="muted">für Funkeln, Blasen, Glühen und Puls</small></div></div>
+                <label class="switch-row"><input type="checkbox" data-anim ${settings.fxAnim !== false ? 'checked' : ''}><span>Effekte animieren (aus = spart Leistung)</span></label>
+                <div class="row"><button class="btn primary" data-save>Speichern</button><button class="btn ghost" data-reset>Alles zurücksetzen</button></div>
+              </div>
+              <div class="prof-preview"><small class="muted">VORSCHAU</small><div data-prev></div>
+                <div class="fx-msg-prev"><small class="muted">IM CHAT</small><div class="msg">${'<div class="m-av">' + avatarHTML(fake, 42) + '</div>'}<div class="m-body"><div class="m-head"><b>${nameHTML(fake)}</b><small>Heute</small></div><div class="m-text">So sieht dein Name jetzt aus.</div></div></div></div>
+              </div>
+            </div>`;
+          const old = me; me = fake;
+          body.querySelector('[data-prev]').innerHTML = profileCardHTML(old.id, false, true);
+          me = old;
+        };
+        paint();
+        body.onclick = (e) => {
+          if (sec !== 'effects') return;
+          const t = e.target.closest('[data-g]');
+          const sw = e.target.closest('[data-sw]');
+          if (t) {
+            const g = t.dataset.g, v = t.dataset.v;
+            if (g === 's' || g === 'f') d.nameFx[g] = v; else d.profileFx[g] = v;
+            const sc = body.scrollTop; paint(); body.scrollTop = sc;
+          } else if (sw) {
+            [d.nameFx.c1, d.nameFx.c2] = sw.dataset.sw.split(',');
+            const sc = body.scrollTop; paint(); body.scrollTop = sc;
+          } else if (e.target.closest('[data-save]')) {
+            me.nameFx = cleanNameFx(d.nameFx);
+            me.profileFx = cleanProfileFx(d.profileFx);
+            save('me', me); peopleVer++; broadcastProfile(); renderAll(); syncOverlay();
+            toast('Effekte gespeichert – deine Freunde sehen sie jetzt', 'ok');
+          } else if (e.target.closest('[data-reset]')) {
+            d.nameFx = { s: 'none', f: '', c1: '#ffffff', c2: '#7d7d86' }; d.profileFx = { e: 'none', r: 'none', c: '#ffffff' };
+            paint();
+          }
+        };
+        body.onchange = (e) => {
+          if (sec !== 'effects') return;
+          const c = e.target.dataset && e.target.dataset.c;
+          if (c === 'c1' || c === 'c2') d.nameFx[c] = e.target.value;
+          else if (c === 'pc') d.profileFx.c = e.target.value;
+          else if ('anim' in e.target.dataset) { settings.fxAnim = e.target.checked; save('settings', settings); document.body.classList.toggle('no-fx-anim', !settings.fxAnim); return; }
+          else return;
+          const sc = body.scrollTop; paint(); body.scrollTop = sc;
+        };
       }
 
       async function drawVoice() {
@@ -2864,7 +2981,10 @@ function openSettings(section = 'profile') {
           <p class="by-big">powered by Siad &amp; Anton</p>
           <div class="info-box">${I('info', 18)}<div>Alles läuft direkt zwischen euren PCs (WebRTC). Ein öffentlicher Vermittlungsdienst (PeerJS) hilft nur beim ersten Verbindungsaufbau; Nachrichten, Sprache und Streams gehen nicht darüber. Nachrichten an Offline-Freunde werden zugestellt, sobald ihr beide wieder online seid.</div></div>
           <div class="code-card"><div><small class="muted">DEIN FREUNDESCODE</small><div class="code">${esc(me.id)}</div></div><button class="btn" data-act="copy-code">${I('copy', 16)} Kopieren</button></div>
+          ${isOwner() ? `<p class="muted small">${I('crown', 14)} Du bist Owner dieser Zynk-Version.</p>` : `<button class="btn ghost sm own-import" data-own-import>${I('crown', 14)} Owner-Schlüssel importieren</button>`}
         </div>`;
+        const imp = body.querySelector('[data-own-import]');
+        if (imp) imp.addEventListener('click', async () => { if (await importOwnerKey()) { document.querySelectorAll('.modal-back').forEach((m) => m.remove()); openSettings('owner'); } });
       }
       draw();
     }
@@ -3465,6 +3585,22 @@ const ACT = {
   'toggle-side': () => { showSide = !showSide; save('showSide', showSide); renderMain(); },
   attach: async () => { const f = await pickImageFile(); if (f) attachImage(f); },
   'remove-attach': () => { pendingImg = null; renderAttachPreview(); },
+  'attach-file': async () => { const f = await pickAnyFile(); if (f) attachFile(f); },
+  'remove-file': () => { pendingFile = null; renderAttachPreview(); },
+  'owner-update': () => { try { window.api.checkUpdate(); } catch (_) {} toast('Update wird gesucht …'); },
+  'file-dl': (el) => startDownload(el.dataset.id, el.dataset.from),
+  'file-cancel': (el) => cancelDownload(el.dataset.id),
+  'file-show': (el) => { const f = gotFiles[el.dataset.id] || myFiles[el.dataset.id]; if (f) window.api.fileShow(f.path); },
+  'file-open': async (el) => {
+    const g = gotFiles[el.dataset.id];
+    if (!g) return;
+    if (!(await window.api.fileExists(g.path))) { delete gotFiles[el.dataset.id]; save('gotfiles', gotFiles); refreshFileCards(); return toast('Datei wurde verschoben oder gelöscht', 'err'); }
+    if (RISKY.test(g.path)) {
+      const ok = await confirmBox('Programm starten?', 'Diese Datei kann Programme auf deinem PC ausführen. Öffne sie nur, wenn du dem Absender vertraust.', 'Trotzdem öffnen');
+      if (!ok) return;
+    }
+    window.api.fileOpen(g.path);
+  },
   emoji: (el) => emojiPicker(el),
   'voice-rec': () => startRecording(),
   'rec-cancel': () => stopRecording(true),
@@ -3512,9 +3648,640 @@ document.addEventListener('drop', (e) => {
   if (!currentChatKey()) return;
   e.preventDefault();
   const f = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f) attachImage(f);
+  if (f) attachFile(f);
 });
 window.addEventListener('focus', () => { markRead(); renderRail(); renderSidebar(); });
+
+// =====================================================================
+//  2.3: Verschlüsselung (für Zustellung über Freunde)
+// =====================================================================
+const te = (s) => new TextEncoder().encode(s);
+function b64(buf) {
+  const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function unb64(s) { const bin = atob(s); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+let myKeys = null;
+async function initKeys() {
+  try {
+    const k = load('keys', null);
+    if (k && k.priv && k.pub) {
+      myKeys = { priv: await crypto.subtle.importKey('jwk', k.priv, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']), pub: k.pub };
+      return;
+    }
+    const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+    const priv = await crypto.subtle.exportKey('jwk', kp.privateKey);
+    const pub = b64(await crypto.subtle.exportKey('raw', kp.publicKey));
+    save('keys', { priv, pub });
+    myKeys = { priv: kp.privateKey, pub };
+    broadcastProfile();
+  } catch (e) { console.warn('Schlüssel', e); }
+}
+const sharedKeys = new Map();
+async function sharedKey(id) {
+  const ek = people[id] && people[id].ek;
+  if (!ek || !myKeys) return null;
+  const ck = id + '|' + ek;
+  if (sharedKeys.has(ck)) return sharedKeys.get(ck);
+  const pub = await crypto.subtle.importKey('raw', unb64(ek), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: pub }, myKeys.priv, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  sharedKeys.set(ck, k);
+  return k;
+}
+async function seal(to, obj) {
+  const k = await sharedKey(to);
+  if (!k) return null;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te(me.id + '>' + to) }, k, te(JSON.stringify(obj)));
+  return { iv: b64(iv), ct: b64(ct) };
+}
+async function unseal(from, env) {
+  const k = await sharedKey(from);
+  if (!k) return null;
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv), additionalData: te(from + '>' + me.id) }, k, unb64(env.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+// =====================================================================
+//  2.3: Nachrichten an Offline-Freunde – Zustellung über gemeinsame Freunde
+// =====================================================================
+let relayBox = load('relaybox', []);   // Briefe, die ich für andere aufbewahre (verschlüsselt)
+let relayDone = load('relaydone', []); // Zustellbestätigungen, die ich noch an den Absender geben muss
+const RELAYABLE = new Set(['dm', 'gmsg', 'mop']);
+function shareGroup(id) { return Object.values(groups).some((g) => g.members.includes(id) && g.members.includes(me.id)); }
+function related(id) { return !!friends[id] || shareGroup(id); }
+function relayBytes() { return relayBox.reduce((n, r) => n + r.ct.length, 0); }
+function saveRelay() { save('relaybox', relayBox); }
+const relaying = new Set();
+async function tryRelay(e) {
+  if (relaying.has(e)) return;
+  e.relays = e.relays || [];
+  if (e.relays.length >= 3 || !people[e.to] || !people[e.to].ek) return;
+  const cands = Array.from(connSets.keys()).filter((id) => id !== e.to && isConnected(id) && related(id) && !e.relays.includes(id));
+  if (!cands.length) return;
+  relaying.add(e);
+  try {
+    const env = await seal(e.to, Object.assign({}, wire(e.payload), { ack: true }));
+    if (!env) return;
+    for (const r of cands.slice(0, 3 - e.relays.length)) {
+      if (send(r, { t: 'relay-put', to: e.to, eid: e.payload.id, iv: env.iv, ct: env.ct })) e.relays.push(r);
+    }
+    save('outbox', outbox);
+    if (e.payload.t === 'dm') markRelayed('dm:' + e.to, e.payload.id, e.relays);
+  } catch (err) { console.warn('Weiterleitung', err); }
+  finally { relaying.delete(e); }
+}
+function markRelayed(key, id, via) {
+  const arr = DB['chat:' + key];
+  if (!arr) return;
+  const m = arr.find((x) => x.id === id);
+  if (!m || !m.pending) return;
+  m.via = via.slice(0, 3);
+  save('chat:' + key, arr);
+  chatVer[key] = (chatVer[key] || 0) + 1;
+  if (currentChatKey() === key) renderMessages(false);
+}
+function onRelayPut(from, m) {
+  const X = m.to;
+  if (typeof X !== 'string' || !/^zynk-[a-z0-9]{6,24}$/.test(X) || X === me.id || X === from) return;
+  if (!related(from) || !related(X)) return;
+  if (typeof m.ct !== 'string' || typeof m.iv !== 'string' || m.ct.length > 3200000 || m.iv.length > 40) return;
+  const eid = str(m.eid, 40);
+  if (!relayBox.some((r) => r.eid === eid && r.to === X)) {
+    const cutoff = Date.now() - 14 * 864e5;
+    relayBox = relayBox.filter((r) => r.ts > cutoff);
+    while (relayBox.length && (relayBox.length >= 400 || relayBytes() + m.ct.length > 60e6)) relayBox.shift();
+    relayBox.push({ to: X, from, eid, iv: m.iv, ct: m.ct, ts: Date.now() });
+    saveRelay();
+  }
+  if (isConnected(X)) deliverRelayed(X); else connectTo(X);
+}
+function deliverRelayed(X) {
+  for (const r of relayBox) if (r.to === X) send(X, { t: 'relayed', from: r.from, eid: r.eid, iv: r.iv, ct: r.ct });
+}
+async function onRelayed(via, m) {
+  const origin = m.from;
+  if (typeof origin !== 'string' || origin === me.id || !related(origin)) return;
+  let p = null;
+  try { p = await unseal(origin, m); } catch (_) { p = null; }
+  if (!p || typeof p !== 'object' || !RELAYABLE.has(p.t) || p.id !== m.eid) return;
+  p.ack = false;
+  handle(origin, p);
+  send(via, { t: 'relay-ack', eid: m.eid, from: origin });
+  if (isConnected(origin)) send(origin, { t: 'ack', id: p.id });
+}
+function onRelayAck(X, m) {
+  const before = relayBox.length;
+  const hit = relayBox.filter((r) => r.to === X && r.eid === m.eid);
+  relayBox = relayBox.filter((r) => !(r.to === X && r.eid === m.eid));
+  if (relayBox.length !== before) saveRelay();
+  for (const r of hit) {
+    if (isConnected(r.from)) send(r.from, { t: 'relay-done', to: X, eid: r.eid });
+    else { relayDone.push({ origin: r.from, to: X, eid: r.eid, ts: Date.now() }); save('relaydone', relayDone); }
+  }
+}
+function flushRelayDone(id) {
+  const mine = relayDone.filter((d) => d.origin === id);
+  if (!mine.length) return;
+  for (const d of mine) send(id, { t: 'relay-done', to: d.to, eid: d.eid });
+  relayDone = relayDone.filter((d) => d.origin !== id && d.ts > Date.now() - 30 * 864e5);
+  save('relaydone', relayDone);
+}
+function onRelayDone(via, m) {
+  const e = outbox.find((x) => x.to === m.to && x.payload.id === m.eid);
+  if (!e || !(e.relays || []).includes(via)) return;
+  onAck(m.to, m.eid);
+}
+
+// =====================================================================
+//  2.3: Dateien verschicken (direkt PC zu PC, auch große .exe)
+// =====================================================================
+let myFiles = load('myfiles', {});   // fid -> { path, name, size, ts }
+let gotFiles = load('gotfiles', {}); // fid -> { path }
+let pendingFile = null;              // { path, name, size }
+const transfers = new Map();         // fid -> { state, got, size, speed, err, conn }
+const uploads = new Map();           // fid -> Map(peer -> { sent, size })
+const MAX_FILE = 4 * 1024 ** 3;
+const RISKY = /\.(exe|msi|bat|cmd|com|scr|ps1|vbs|js|jar|reg|lnk|hta|pif|cpl)$/i;
+function fmtSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 ** 2) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+  if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(n < 10 * 1024 ** 2 ? 1 : 0) + ' MB';
+  return (n / 1024 ** 3).toFixed(2) + ' GB';
+}
+function cleanFile(f) {
+  if (!f || typeof f !== 'object' || typeof f.fid !== 'string' || !/^[a-z0-9]{6,40}$/.test(f.fid)) return null;
+  const size = Number(f.size);
+  if (!(size >= 0 && size <= MAX_FILE)) return null;
+  const name = str(f.name, 150).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'Datei';
+  return { fid: f.fid, name, size };
+}
+function fileExt(name) { const m = /\.([a-z0-9]{1,6})$/i.exec(name || ''); return m ? m[1].toUpperCase() : 'DATEI'; }
+async function pickAnyFile() {
+  return new Promise((res) => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.onchange = () => res(inp.files && inp.files[0]);
+    inp.click();
+  });
+}
+async function attachFile(file) {
+  if (!file) return;
+  if (file.type && file.type.startsWith('image/') && file.size < 15e6) return attachImage(file);
+  const p = window.api.filePath ? window.api.filePath(file) : '';
+  if (!p) return toast('Datei konnte nicht gelesen werden', 'err');
+  if (file.size > MAX_FILE) return toast('Maximal 4 GB pro Datei', 'err');
+  pendingFile = { path: p, name: file.name, size: file.size };
+  renderAttachPreview();
+  const i = $('#input'); if (i) i.focus();
+}
+function fileCardHTML(m) {
+  const f = m.file;
+  const own = m.from === me.id;
+  const t = transfers.get(f.fid);
+  const got = gotFiles[f.fid];
+  const risky = RISKY.test(f.name);
+  let status = '', actions = '', pct = null;
+  if (own) {
+    const up = uploads.get(f.fid);
+    const active = up ? Array.from(up.values()).filter((x) => x.sent < x.size) : [];
+    if (active.length) { pct = Math.round(100 * active[0].sent / Math.max(1, active[0].size)); status = `Wird gesendet … ${pct}%`; }
+    else status = myFiles[f.fid] ? 'Bereit · lädt direkt von deinem PC' : 'Nicht mehr verfügbar';
+    actions = myFiles[f.fid] ? `<button class="icon-btn sm" data-act="file-show" data-id="${esc(f.fid)}" title="Im Ordner zeigen">${I('folder', 16)}</button>` : '';
+  } else if (t && (t.state === 'connecting' || t.state === 'receiving')) {
+    pct = t.size ? Math.round(100 * t.got / t.size) : 0;
+    status = t.state === 'connecting' ? 'Verbinde …' : `${pct}% · ${fmtSize(t.got)} von ${fmtSize(t.size)}${t.speed ? ' · ' + fmtSize(t.speed) + '/s' : ''}`;
+    actions = `<button class="icon-btn sm danger" data-act="file-cancel" data-id="${esc(f.fid)}" title="Abbrechen">${I('x', 16)}</button>`;
+  } else if (got) {
+    status = 'Gespeichert in Downloads › Zynk';
+    actions = `<button class="btn sm" data-act="file-open" data-id="${esc(f.fid)}">Öffnen</button><button class="icon-btn sm" data-act="file-show" data-id="${esc(f.fid)}" title="Im Ordner zeigen">${I('folder', 16)}</button>`;
+  } else {
+    const on = isConnected(m.from);
+    status = t && t.state === 'error' ? `Fehlgeschlagen: ${esc(t.err || 'Verbindung weg')}` : on ? 'Bereit zum Herunterladen' : `Wartet, bis ${esc(nameOf(m.from))} online ist`;
+    actions = `<button class="btn sm primary" data-act="file-dl" data-id="${esc(f.fid)}" data-from="${esc(m.from)}" ${on ? '' : 'disabled'}>${I('download', 15)} Herunterladen</button>`;
+  }
+  return `<div class="fcard ${risky ? 'risky' : ''}" data-fcard="${esc(f.fid)}">
+    <div class="f-ico"><span>${esc(fileExt(f.name))}</span></div>
+    <div class="f-info"><b title="${esc(f.name)}">${esc(f.name)}</b><small>${fmtSize(f.size)} · <span data-fstat>${status}</span></small>
+      ${pct !== null ? `<div class="f-bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+    <div class="f-act">${actions}</div>
+  </div>`;
+}
+let fileRenderTimer = 0;
+function refreshFileCards() {
+  if (fileRenderTimer) return;
+  fileRenderTimer = setTimeout(() => {
+    fileRenderTimer = 0;
+    const k = currentChatKey();
+    if (!k) return;
+    for (const el of $$('[data-fcard]')) {
+      const m = chatMsgs(k).find((x) => x.file && x.file.fid === el.dataset.fcard);
+      if (m) el.outerHTML = fileCardHTML(m);
+    }
+  }, 120);
+}
+function findFileMsg(fid) {
+  for (const key of Object.keys(DB)) {
+    if (!key.startsWith('chat:')) continue;
+    const m = DB[key].find((x) => x.file && x.file.fid === fid);
+    if (m) return m;
+  }
+  return null;
+}
+// Empfänger: Datei vom Absender holen
+function startDownload(fid, from) {
+  const m = findFileMsg(fid);
+  if (!m || m.from !== from) return;
+  if (!isConnected(from) || !peer || !peer.open) return toast(`${nameOf(from)} muss online sein`, 'err');
+  const t = { state: 'connecting', got: 0, size: m.file.size, speed: 0, conn: null, path: null, started: false };
+  transfers.set(fid, t);
+  refreshFileCards();
+  let c;
+  try { c = peer.connect(from, { reliable: true, serialization: 'raw', metadata: { from: me.id, ft: fid } }); } catch (e) { t.state = 'error'; t.err = 'Verbindung'; return refreshFileCards(); }
+  t.conn = c;
+  let lastT = Date.now(), lastB = 0, finished = false;
+  const fail = async (why) => {
+    if (finished) return;
+    finished = true;
+    t.state = 'error'; t.err = why;
+    if (t.started) await window.api.fileEnd(fid, false);
+    try { c.close(); } catch (_) {}
+    refreshFileCards();
+  };
+  const timeout = setTimeout(() => { if (t.state === 'connecting') fail('Keine Antwort'); }, 25000);
+  c.on('data', async (d) => {
+    if (typeof d === 'string') {
+      let o; try { o = JSON.parse(d); } catch (_) { return; }
+      if (o.t === 'meta') {
+        clearTimeout(timeout);
+        t.size = Number(o.size) || m.file.size;
+        t.path = await window.api.fileBegin(fid, m.file.name, t.size);
+        t.started = true;
+        t.state = 'receiving';
+        c.send(JSON.stringify({ t: 'go' }));
+        refreshFileCards();
+      } else if (o.t === 'end') {
+        if (finished) return;
+        if (t.got !== t.size) return fail('Unvollständig');
+        finished = true;
+        const r = await window.api.fileEnd(fid, true);
+        transfers.delete(fid);
+        if (r) { gotFiles[fid] = { path: r.path }; save('gotfiles', gotFiles); sfx('msg'); toast(`${m.file.name} gespeichert`, 'ok'); }
+        try { c.close(); } catch (_) {}
+        refreshFileCards();
+      } else if (o.t === 'err') fail(o.why || 'Nicht verfügbar');
+      return;
+    }
+    if (!t.started || finished) return;
+    const u8 = d instanceof ArrayBuffer ? new Uint8Array(d) : d && d.buffer ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : null;
+    if (!u8) return;
+    window.api.fileChunk(fid, u8);
+    t.got += u8.byteLength;
+    const now = Date.now();
+    if (now - lastT > 700) { t.speed = Math.round((t.got - lastB) * 1000 / (now - lastT)); lastT = now; lastB = t.got; refreshFileCards(); }
+  });
+  c.on('close', () => { if (!finished) fail('Verbindung getrennt'); });
+  c.on('error', () => fail('Verbindung'));
+}
+function cancelDownload(fid) {
+  const t = transfers.get(fid);
+  if (!t) return;
+  try { t.conn && t.conn.close(); } catch (_) {}
+  if (t.started) window.api.fileEnd(fid, false);
+  transfers.delete(fid);
+  refreshFileCards();
+}
+// Absender: Datei an Freund ausliefern
+function serveFile(c) {
+  const fid = String(c.metadata.ft || '');
+  const who = c.peer;
+  const fail = (why) => { try { c.send(JSON.stringify({ t: 'err', why })); } catch (_) {} setTimeout(() => { try { c.close(); } catch (_) {} }, 400); };
+  c.on('open', async () => {
+    const f = myFiles[fid];
+    if (!related(who)) return fail('Kein Zugriff');
+    if (!f) return fail('Datei nicht mehr verfügbar');
+    const st = await window.api.fileStat(f.path);
+    if (!st) return fail('Datei wurde verschoben oder gelöscht');
+    c.send(JSON.stringify({ t: 'meta', size: st.size, name: f.name }));
+    c._size = st.size;
+  });
+  c.on('data', async (d) => {
+    if (typeof d !== 'string') return;
+    let o; try { o = JSON.parse(d); } catch (_) { return; }
+    if (o.t !== 'go' || c._going) return;
+    c._going = true;
+    const f = myFiles[fid];
+    const size = c._size;
+    if (!uploads.has(fid)) uploads.set(fid, new Map());
+    const up = { sent: 0, size };
+    uploads.get(fid).set(who, up);
+    const dc = () => c.dataChannel;
+    const CH = 64 * 1024, RD = 1024 * 1024;
+    try {
+      let off = 0;
+      while (off < size && c.open) {
+        const buf = await window.api.fileRead(f.path, off, Math.min(RD, size - off));
+        if (!buf || !buf.byteLength) throw new Error('Lesefehler');
+        for (let i = 0; i < buf.byteLength && c.open; i += CH) {
+          while (c.open && dc() && dc().bufferedAmount > 6 * 1024 * 1024) await new Promise((r) => setTimeout(r, 15));
+          const part = buf.slice(i, Math.min(i + CH, buf.byteLength));
+          c.send(part.buffer);
+        }
+        off += buf.byteLength;
+        up.sent = off;
+        refreshFileCards();
+      }
+      if (c.open) c.send(JSON.stringify({ t: 'end' }));
+    } catch (e) { fail('Lesefehler'); }
+    refreshFileCards();
+  });
+  c.on('close', () => { const m = uploads.get(fid); if (m) { m.delete(who); refreshFileCards(); } });
+  c.on('error', () => {});
+}
+
+// =====================================================================
+//  2.3: Namens-Effekte & Profil-Effekte (wie Nitro – nur gratis)
+// =====================================================================
+const NAME_FX = [['none', 'Normal'], ['glow', 'Leuchten'], ['rainbow', 'Regenbogen'], ['gradient', 'Verlauf'], ['wave', 'Welle'], ['neon', 'Neon'], ['fire', 'Feuer'], ['ocean', 'Ozean'], ['toxic', 'Toxic'], ['gold', 'Gold'], ['chrome', 'Chrom'], ['glitch', 'Glitch']];
+const NAME_FONTS = [['', 'Standard'], ['bold', 'Fett'], ['mono', 'Code'], ['serif', 'Elegant'], ['hand', 'Handschrift'], ['impact', 'Impact']];
+const PROFILE_FX = [['none', 'Keiner'], ['sparkles', 'Funkeln'], ['aurora', 'Polarlicht'], ['flames', 'Flammen'], ['snow', 'Schnee'], ['hearts', 'Herzen'], ['bubbles', 'Blasen'], ['meteors', 'Sternschnuppen']];
+const RINGS = [['none', 'Kein Rahmen'], ['glow', 'Glühen'], ['rainbow', 'Regenbogen'], ['pulse', 'Puls'], ['fire', 'Feuer'], ['ice', 'Eis'], ['orbit', 'Orbit']];
+const has = (list, v) => list.some((x) => x[0] === v);
+function cleanNameFx(f) {
+  if (!f || typeof f !== 'object') return null;
+  const s = has(NAME_FX, f.s) ? f.s : 'none';
+  const font = has(NAME_FONTS, f.f) ? f.f : '';
+  if (s === 'none' && !font) return null;
+  return { s, f: font, c1: isHex(f.c1) ? f.c1 : '#ffffff', c2: isHex(f.c2) ? f.c2 : '#7d7d86' };
+}
+function cleanProfileFx(f) {
+  if (!f || typeof f !== 'object') return null;
+  const e = has(PROFILE_FX, f.e) ? f.e : 'none';
+  const r = has(RINGS, f.r) ? f.r : 'none';
+  if (e === 'none' && r === 'none') return null;
+  return { e, r, c: isHex(f.c) ? f.c : '#ffffff' };
+}
+function nameHTML(p) {
+  p = p || {};
+  const name = esc(p.name || '?');
+  const fx = p.nameFx;
+  if (!fx) return `<span class="nm">${name}</span>`;
+  return `<span class="nm nfx-${fx.s}${fx.f ? ' nf-' + fx.f : ''}" style="--n1:${fx.c1};--n2:${fx.c2}" data-t="${name}">${name}</span>`;
+}
+function ringClass(p) {
+  const r = p && p.profileFx && p.profileFx.r;
+  return r && r !== 'none' ? ` ring ring-${r}` : '';
+}
+function rnd(seed) { let x = hashStr(String(seed)).split('').reduce((a, c) => a * 31 + c.charCodeAt(0) >>> 0, 7); return () => ((x = (x * 1103515245 + 12345) >>> 0) / 4294967296); }
+function profileFxHTML(p) {
+  const fx = p && p.profileFx;
+  if (!fx || fx.e === 'none') return '';
+  const R = rnd(fx.e + (p.id || ''));
+  const n = { sparkles: 20, aurora: 3, flames: 22, snow: 34, hearts: 12, bubbles: 16, meteors: 5 }[fx.e] || 0;
+  let parts = '';
+  for (let i = 0; i < n; i++) {
+    const x = (R() * 100).toFixed(1), y = (R() * 100).toFixed(1), d = (2 + R() * 4).toFixed(2), del = (-R() * 6).toFixed(2), s = (0.5 + R()).toFixed(2);
+    parts += `<i style="--x:${x}%;--y:${y}%;--d:${d}s;--del:${del}s;--s:${s}"></i>`;
+  }
+  return `<div class="pfx pfx-${fx.e}" style="--pc:${fx.c}">${parts}</div>`;
+}
+
+// =====================================================================
+//  2.4: Owner-Status (signierte Befehle, Owner-Panel)
+// =====================================================================
+const OWNER_PUB = {"kty":"EC","crv":"P-256","x":"XQLeF_xM_LHWnl24ivUO624KFNsYvcrNWQ7kckWYMrA","y":"iXYqTntFTlUzG2yeJ7XtC_-FmBBmxQ39SXmGqrM-ZrE"};
+let APP_VER = '0.0.0';
+let ownerVerifyKey = null, ownerPriv = null;
+let ownerCmds = load('ownercmds', []);      // [{ raw, sig }]
+let seenAnnounce = load('seenann', {});
+let census = load('census', {});            // nur beim Owner: id -> Bericht
+const censusParent = new Map();             // cid -> Peer, über den die Anfrage kam
+const myCensus = new Set();
+function verCmp(a, b) { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; }
+async function initOwner() {
+  try { APP_VER = await window.api.version(); } catch (_) {}
+  try { ownerVerifyKey = await crypto.subtle.importKey('jwk', OWNER_PUB, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']); } catch (e) { console.warn(e); }
+  const k = load('ownerkey', null);
+  if (k) { try { ownerPriv = await crypto.subtle.importKey('jwk', k, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']); } catch (_) { ownerPriv = null; } }
+  applyOwnerState();
+}
+const isOwner = () => !!ownerPriv;
+async function verifyCmd(o) {
+  if (!ownerVerifyKey || !o || typeof o.raw !== 'string' || typeof o.sig !== 'string' || o.raw.length > 4000) return null;
+  try {
+    const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, ownerVerifyKey, unb64(o.sig), te(o.raw));
+    if (!ok) return null;
+    const c = JSON.parse(o.raw);
+    return c && typeof c.id === 'string' && typeof c.type === 'string' && typeof c.ts === 'number' ? c : null;
+  } catch (_) { return null; }
+}
+const parsedCmd = (o) => { try { return JSON.parse(o.raw); } catch (_) { return {}; } };
+async function ownerSend(type, data) {
+  if (!ownerPriv) { toast('Kein Owner-Schlüssel', 'err'); return null; }
+  const cmd = Object.assign({ id: uid(), type, ts: Date.now() }, data);
+  const raw = JSON.stringify(cmd);
+  const sig = b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, ownerPriv, te(raw)));
+  if (type === 'census') myCensus.add(cmd.id);
+  await onOwnerMsg(null, { raw, sig });
+  return cmd;
+}
+async function onOwnerMsg(from, o) {
+  const c = await verifyCmd(o);
+  if (!c) return;
+  if (c.type === 'census') return onCensus(from, c, o);
+  if (ownerCmds.some((x) => parsedCmd(x).id === c.id)) return;
+  ownerCmds.push({ raw: o.raw, sig: o.sig });
+  ownerCmds.sort((a, b) => parsedCmd(a).ts - parsedCmd(b).ts);
+  if (ownerCmds.length > 300) ownerCmds = ownerCmds.slice(-300);
+  save('ownercmds', ownerCmds);
+  for (const id of connSets.keys()) if (id !== from) send(id, { t: 'owner', raw: o.raw, sig: o.sig });
+  applyOwnerState();
+}
+function shareOwnerCmds(id) { for (const o of ownerCmds) send(id, { t: 'owner', raw: o.raw, sig: o.sig }); }
+function ownerState() {
+  const banned = {}; let minVer = '0.0.0'; const ann = [];
+  for (const o of ownerCmds) {
+    const c = parsedCmd(o);
+    if (c.type === 'ban' && typeof c.target === 'string') banned[c.target] = { reason: str(c.reason, 200), ts: c.ts, name: str(c.name, 32) };
+    if (c.type === 'unban') delete banned[c.target];
+    if (c.type === 'minver' && /^\d+\.\d+\.\d+$/.test(c.version || '')) minVer = c.version;
+    if (c.type === 'announce' && c.text) ann.push(c);
+  }
+  return { banned, minVer, ann };
+}
+function isBanned(id) { return !!ownerState().banned[id]; }
+function applyOwnerState() {
+  const st = ownerState();
+  for (const id of Object.keys(st.banned)) {
+    if (id === me.id) continue;
+    const set = connSets.get(id);
+    if (set) for (const c of Array.from(set)) { try { c.close(); } catch (_) {} }
+  }
+  let html = '';
+  if (st.banned[me.id] && !isOwner()) {
+    html = `<div class="olock"><div class="olock-box">${LOGO(56)}<h1>Du wurdest gesperrt</h1><p>Der Owner von Zynk hat deinen Zugang gesperrt.</p>${st.banned[me.id].reason ? `<p class="muted">Grund: ${esc(st.banned[me.id].reason)}</p>` : ''}</div></div>`;
+  } else if (verCmp(APP_VER, st.minVer) < 0 && !isOwner()) {
+    html = `<div class="olock"><div class="olock-box">${LOGO(56)}<h1>Update nötig</h1><p>Diese Version (${esc(APP_VER)}) wird nicht mehr unterstützt. Bitte installiere Version ${esc(st.minVer)} oder neuer.</p><button class="btn primary" data-act="owner-update">${I('download', 16)} Jetzt updaten</button></div></div>`;
+    try { window.api.checkUpdate(); } catch (_) {}
+  }
+  let lock = $('#owner-lock');
+  if (!lock && html) { lock = document.createElement('div'); lock.id = 'owner-lock'; document.body.appendChild(lock); }
+  if (lock) lock.innerHTML = html;
+  for (const a of st.ann) {
+    if (seenAnnounce[a.id] || Date.now() - a.ts > 14 * 864e5) continue;
+    seenAnnounce[a.id] = Date.now(); save('seenann', seenAnnounce);
+    modal(`<div class="ann-box"><div class="ann-top">${LOGO(34)}<div><small>ANKÜNDIGUNG VOM ZYNK-TEAM</small><b>${esc(str(a.title, 80) || 'Neuigkeiten')}</b></div></div><p>${fmtText(str(a.text, 1500))}</p><div class="mfoot"><button class="btn primary" data-close>Alles klar</button></div></div>`, { cls: 'ann-modal' });
+    try { sfx('msg'); } catch (_) {}
+    break;
+  }
+  if (typeof window.__ownerRefresh === 'function') window.__ownerRefresh();
+  renderAll();
+}
+// ---------- Netzwerk-Scan: Anfrage läuft durchs ganze Netz, Antworten verschlüsselt zurück ----------
+async function onCensus(from, c, o) {
+  if (censusParent.has(c.id) || (from !== null && myCensus.has(c.id)) || Date.now() - c.ts > 10 * 60000) return;
+  censusParent.set(c.id, from);
+  for (const id of connSets.keys()) if (id !== from) send(id, { t: 'owner', raw: o.raw, sig: o.sig });
+  if (from === null || typeof c.ek !== 'string' || !myKeys) return;
+  try {
+    const report = { id: me.id, name: me.name, ver: APP_VER, status: me.status, friends: Object.keys(friends).length, groups: Object.keys(groups).length, activity: me.activity ? me.activity.name : null };
+    const pub = await crypto.subtle.importKey('raw', unb64(c.ek), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: pub }, myKeys.priv, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, te(JSON.stringify(report)));
+    send(from, { t: 'census-r', cid: c.id, ek: myKeys.pub, iv: b64(iv), ct: b64(ct) });
+  } catch (_) {}
+}
+async function onCensusReply(from, m) {
+  if (typeof m.cid !== 'string' || typeof m.ct !== 'string' || typeof m.ek !== 'string' || typeof m.iv !== 'string' || m.ct.length > 4000) return;
+  if (myCensus.has(m.cid)) {
+    try {
+      const pub = await crypto.subtle.importKey('raw', unb64(m.ek), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+      const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: pub }, myKeys.priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      const r = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(m.iv) }, k, unb64(m.ct))));
+      if (!r || typeof r.id !== 'string' || !/^zynk-[a-z0-9]{6,24}$/.test(r.id)) return;
+      census[r.id] = { id: r.id, name: str(r.name, 32), ver: str(r.ver, 12), status: str(r.status, 12), friends: Number(r.friends) || 0, groups: Number(r.groups) || 0, activity: r.activity ? str(r.activity, 60) : null, seen: Date.now() };
+      save('census', census);
+      if (typeof window.__ownerRefresh === 'function') window.__ownerRefresh();
+    } catch (_) {}
+    return;
+  }
+  const parent = censusParent.get(m.cid);
+  if (parent) send(parent, m);
+}
+async function startCensus() {
+  if (!myKeys) return toast('Einen Moment, Schlüssel werden noch erstellt', 'err');
+  census[me.id] = { id: me.id, name: me.name, ver: APP_VER, status: me.status, friends: Object.keys(friends).length, groups: Object.keys(groups).length, activity: me.activity ? me.activity.name : null, seen: Date.now() };
+  save('census', census);
+  await ownerSend('census', { ek: myKeys.pub });
+}
+async function importOwnerKey() {
+  const f = await pickAnyFile();
+  if (!f) return false;
+  try {
+    const j = JSON.parse(await f.text());
+    const k = j.zynkOwnerKey;
+    if (!k || k.x !== OWNER_PUB.x || k.y !== OWNER_PUB.y || !k.d) { toast('Das ist nicht der Zynk-Owner-Schlüssel', 'err'); return false; }
+    ownerPriv = await crypto.subtle.importKey('jwk', k, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    save('ownerkey', k);
+    toast('Willkommen, Owner 👑', 'ok');
+    applyOwnerState();
+    return true;
+  } catch (_) { toast('Datei konnte nicht gelesen werden', 'err'); return false; }
+}
+function ownerUsers() {
+  const all = {};
+  for (const [id, p] of Object.entries(people)) all[id] = { id, name: p.name, ver: p.ver || '', online: isConnected(id), activity: p.activity ? p.activity.name : null, friend: !!friends[id] };
+  for (const [id, r] of Object.entries(census)) all[id] = Object.assign(all[id] || {}, { id, name: r.name, ver: r.ver, seen: r.seen, friends: r.friends, groups: r.groups, activity: r.activity, online: isConnected(id) || (Date.now() - r.seen < 15 * 60000) });
+  all[me.id] = Object.assign(all[me.id] || {}, { id: me.id, name: me.name, ver: APP_VER, online: true, me: true });
+  return Object.values(all).sort((a, b) => (b.online - a.online) || String(a.name).localeCompare(String(b.name)));
+}
+function ownerPanel(body, isCur) {
+  const fmtAgo = (t) => { if (!t) return '–'; const m = Math.floor((Date.now() - t) / 60000); return m < 1 ? 'gerade eben' : m < 60 ? `vor ${m} Min.` : m < 1440 ? `vor ${Math.floor(m / 60)} Std.` : `vor ${Math.floor(m / 1440)} T.`; };
+  const draw = () => {
+    if (!isCur()) { window.__ownerRefresh = null; return; }
+    const st = ownerState();
+    const users = ownerUsers();
+    const onl = users.filter((u) => u.online).length;
+    const q = (body.querySelector('[data-oq]') || {}).value || '';
+    const list = users.filter((u) => !q || (u.name + ' ' + u.id).toLowerCase().includes(q.toLowerCase()));
+    const verCount = {};
+    for (const u of users) if (u.ver) verCount[u.ver] = (verCount[u.ver] || 0) + 1;
+    const sc = body.scrollTop;
+    body.innerHTML = `<h2 class="own-h">${I('crown', 22)} Owner-Panel</h2>
+      <p class="muted">Nur du siehst diesen Bereich. Befehle sind mit deinem Owner-Schlüssel signiert, deshalb kann sie niemand fälschen. Sie verbreiten sich von PC zu PC durchs ganze Netz.</p>
+      <div class="own-stats">
+        <div><b>${users.length}</b><small>Nutzer bekannt</small></div>
+        <div><b>${onl}</b><small>gerade online</small></div>
+        <div><b>${Object.keys(st.banned).length}</b><small>gesperrt</small></div>
+        <div><b>${esc(APP_VER)}</b><small>deine Version</small></div>
+      </div>
+      <div class="own-sec">
+        <div class="own-row"><h3>Nutzer</h3><button class="btn primary sm" data-o="scan">${I('signal', 15)} Netzwerk scannen</button></div>
+        <small class="muted">Der Scan fragt alle erreichbaren Zynk-Apps (auch Freunde von Freunden) nach Name, Version und Status. Antworten kommen verschlüsselt nur bei dir an.</small>
+        <input class="own-search" data-oq placeholder="Suchen nach Name oder Code" value="${esc(q)}">
+        <div class="own-list">${list.map((u) => {
+          const b = st.banned[u.id];
+          return `<div class="own-user ${b ? 'banned' : ''}">
+            <i class="sdot inline ${u.online ? 's-online' : 's-offline'}"></i>
+            <div class="ou-main"><b>${esc(u.name || '?')}${u.me ? ' (du)' : ''}</b><small class="mono">${esc(u.id)}</small></div>
+            <div class="ou-meta"><span>${u.ver ? 'v' + esc(u.ver) : '–'}</span><small>${u.online ? 'online' : 'zuletzt ' + fmtAgo(u.seen)}${u.activity ? ' · spielt ' + esc(u.activity) : ''}${u.friends != null ? ' · ' + u.friends + ' Freunde' : ''}</small></div>
+            ${u.me ? '' : b ? `<button class="btn sm" data-o="unban" data-id="${esc(u.id)}">Entsperren</button>` : `<button class="btn sm danger" data-o="ban" data-id="${esc(u.id)}" data-name="${esc(u.name || '')}">Sperren</button>`}
+          </div>`;
+        }).join('') || '<p class="muted">Noch niemand gefunden. Drück auf „Netzwerk scannen“.</p>'}</div>
+        ${Object.keys(verCount).length ? `<small class="muted">Versionen: ${Object.entries(verCount).map(([v, n]) => `v${esc(v)} × ${n}`).join(' · ')}</small>` : ''}
+      </div>
+      <div class="own-sec">
+        <h3>Ankündigung an alle</h3>
+        <input data-ot maxlength="80" placeholder="Titel, z. B. Neues Update!">
+        <textarea data-ox rows="3" maxlength="1500" placeholder="Nachricht, die bei allen als Fenster aufgeht"></textarea>
+        <div class="row"><button class="btn primary" data-o="announce">${I('bell', 15)} An alle senden</button></div>
+      </div>
+      <div class="own-sec">
+        <h3>Update erzwingen</h3>
+        <small class="muted">Wer eine ältere Version hat, kann Zynk erst wieder nutzen, wenn er updatet. Aktuell: ${st.minVer === '0.0.0' ? 'aus' : 'mindestens v' + esc(st.minVer)}</small>
+        <div class="row"><input data-ov placeholder="z. B. ${esc(APP_VER)}" value="${esc(APP_VER)}" style="max-width:140px"><button class="btn" data-o="minver">Mindestversion setzen</button>${st.minVer !== '0.0.0' ? '<button class="btn ghost" data-o="minver-off">Aus</button>' : ''}</div>
+      </div>
+      <div class="own-sec">
+        <h3>Verlauf</h3>
+        <div class="own-log">${ownerCmds.slice().reverse().slice(0, 25).map((o) => { const c = parsedCmd(o); const t = { ban: 'Gesperrt', unban: 'Entsperrt', announce: 'Ankündigung', minver: 'Mindestversion' }[c.type] || c.type; return `<div><small>${new Date(c.ts).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small><b>${esc(t)}</b><span>${esc(c.name || c.target || c.title || c.version || '')}</span></div>`; }).join('') || '<p class="muted">Noch keine Befehle.</p>'}</div>
+      </div>`;
+    body.scrollTop = sc;
+  };
+  window.__ownerRefresh = () => { const f = document.activeElement; if (f && body.contains(f) && (f.matches('input,textarea'))) return; draw(); };
+  draw();
+  body.oninput = (e) => { if (isCur() && e.target.matches('[data-oq]')) { const pos = e.target.selectionStart; draw(); const i = body.querySelector('[data-oq]'); i.focus(); i.setSelectionRange(pos, pos); } };
+  body.onclick = async (e) => {
+    if (!isCur()) return;
+    const b = e.target.closest('[data-o]');
+    if (!b) return;
+    const o = b.dataset.o;
+    if (o === 'scan') { await startCensus(); toast('Scan läuft – Antworten kommen in den nächsten Sekunden', 'ok'); draw(); }
+    if (o === 'ban') {
+      const reason = '';
+      const ok = await confirmBox('Nutzer sperren?', `${b.dataset.name || b.dataset.id} kann Zynk dann nicht mehr benutzen, und alle Apps trennen die Verbindung zu ihm.`, 'Sperren');
+      if (ok) { await ownerSend('ban', { target: b.dataset.id, name: b.dataset.name, reason }); toast('Gesperrt', 'ok'); }
+    }
+    if (o === 'unban') { await ownerSend('unban', { target: b.dataset.id }); toast('Entsperrt', 'ok'); }
+    if (o === 'announce') {
+      const title = body.querySelector('[data-ot]').value.trim(), text = body.querySelector('[data-ox]').value.trim();
+      if (!text) return toast('Schreib erst eine Nachricht', 'err');
+      await ownerSend('announce', { title, text });
+      toast('Ankündigung verschickt', 'ok');
+    }
+    if (o === 'minver') {
+      const v = body.querySelector('[data-ov]').value.trim();
+      if (!/^\d+\.\d+\.\d+$/.test(v)) return toast('Version so schreiben: 2.4.0', 'err');
+      const ok = await confirmBox('Update erzwingen?', `Alle mit einer Version unter ${v} müssen updaten, bevor sie Zynk wieder benutzen können.`, 'Erzwingen');
+      if (ok) { await ownerSend('minver', { version: v }); toast('Mindestversion gesetzt', 'ok'); }
+    }
+    if (o === 'minver-off') { await ownerSend('minver', { version: '0.0.0' }); toast('Erzwungenes Update aus', 'ok'); }
+    draw();
+  };
+}
 
 // =====================================================================
 //  Start
@@ -3524,6 +4291,8 @@ function boot() {
   if (booted) return;
   booted = true;
   if (!me.status) me.status = 'online';
+  document.body.classList.toggle('no-fx-anim', settings.fxAnim === false);
+  initKeys().then(() => initOwner());
   pushOverlayConfig();
   renderAll();
   startPeer();
