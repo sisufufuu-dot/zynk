@@ -219,6 +219,63 @@ ipcMain.on('notify', (_e, n) => {
   note.show();
 });
 ipcMain.on('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); });
+// ---------- Dateien verschicken (Empfang wird direkt auf die Platte geschrieben) ----------
+const fileWrites = new Map();
+const readFds = new Map(); // Pfad -> { fd, t }
+function safeName(n) {
+  n = String(n || 'Datei').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '').trim().slice(0, 150);
+  return n || 'Datei';
+}
+function zynkDownloads() {
+  const dir = path.join(app.getPath('downloads'), 'Zynk');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+ipcMain.handle('file-stat', (_e, p) => {
+  try { const st = fs.statSync(String(p)); return st.isFile() ? { size: st.size, mtime: st.mtimeMs } : null; } catch (_) { return null; }
+});
+ipcMain.handle('file-exists', (_e, p) => { try { return fs.statSync(String(p)).isFile(); } catch (_) { return false; } });
+ipcMain.handle('file-read', (_e, p, offset, len) => {
+  p = String(p);
+  let r = readFds.get(p);
+  if (!r) { r = { fd: fs.openSync(p, 'r') }; readFds.set(p, r); }
+  r.t = Date.now();
+  len = Math.max(0, Math.min(Number(len) || 0, 4 * 1024 * 1024));
+  const b = Buffer.allocUnsafe(len);
+  const n = fs.readSync(r.fd, b, 0, len, Number(offset) || 0);
+  return new Uint8Array(b.buffer, b.byteOffset, n);
+});
+setInterval(() => { const now = Date.now(); for (const [p, r] of readFds) if (now - r.t > 60000) { try { fs.closeSync(r.fd); } catch (_) {} readFds.delete(p); } }, 30000);
+ipcMain.handle('file-begin', (_e, fid, name, size) => {
+  const dir = zynkDownloads();
+  const base = safeName(name);
+  const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
+  let final = path.join(dir, base), i = 1;
+  while (fs.existsSync(final) || fs.existsSync(final + '.zynkpart')) final = path.join(dir, `${stem} (${i++})${ext}`);
+  const part = final + '.zynkpart';
+  const fd = fs.openSync(part, 'w');
+  fileWrites.set(String(fid), { fd, part, final, bytes: 0 });
+  return final;
+});
+ipcMain.on('file-chunk', (_e, fid, data) => {
+  const w = fileWrites.get(String(fid));
+  if (!w || !data) return;
+  const b = Buffer.from(data.buffer ? new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength) : data);
+  fs.writeSync(w.fd, b);
+  w.bytes += b.length;
+});
+ipcMain.handle('file-end', (_e, fid, ok) => {
+  const w = fileWrites.get(String(fid));
+  if (!w) return null;
+  fileWrites.delete(String(fid));
+  try { fs.closeSync(w.fd); } catch (_) {}
+  if (!ok) { try { fs.unlinkSync(w.part); } catch (_) {} return null; }
+  fs.renameSync(w.part, w.final);
+  return { path: w.final, bytes: w.bytes };
+});
+ipcMain.on('file-open', (_e, p) => { p = String(p); if (fs.existsSync(p)) shell.openPath(p); });
+ipcMain.on('file-show', (_e, p) => { p = String(p); if (fs.existsSync(p)) shell.showItemInFolder(p); else shell.openPath(zynkDownloads()); });
+
 ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
 ipcMain.handle('app-version', () => app.getVersion());
 

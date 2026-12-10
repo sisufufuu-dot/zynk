@@ -1,5 +1,5 @@
 // Sichere Brücke zwischen Oberfläche und Hauptprozess
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   loadAll: () => ipcRenderer.sendSync('store-load-all'),
@@ -23,6 +23,17 @@ contextBridge.exposeInMainWorld('api', {
   setCustomGames: (list) => ipcRenderer.send('custom-games', list),
   checkUpdate: () => ipcRenderer.send('update-check'),
   installUpdate: () => ipcRenderer.send('update-install'),
+
+  // Dateien verschicken
+  filePath: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch (_) { return ''; } },
+  fileStat: (p) => ipcRenderer.invoke('file-stat', p),
+  fileRead: (p, offset, len) => ipcRenderer.invoke('file-read', p, offset, len),
+  fileBegin: (fid, name, size) => ipcRenderer.invoke('file-begin', fid, name, size),
+  fileChunk: (fid, data) => ipcRenderer.send('file-chunk', fid, data),
+  fileEnd: (fid, ok) => ipcRenderer.invoke('file-end', fid, ok),
+  fileOpen: (p) => ipcRenderer.send('file-open', p),
+  fileShow: (p) => ipcRenderer.send('file-show', p),
+  fileExists: (p) => ipcRenderer.invoke('file-exists', p),
 
   on: (channel, fn) => {
     const ok = ['hotkey', 'open-chat', 'overlay-visible', 'overlay-update', 'overlay-toast', 'overlay-config', 'overlay-stats', 'overlay-levels', 'activity', 'update-status'];
