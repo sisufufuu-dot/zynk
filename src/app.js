@@ -118,6 +118,8 @@ const ICON_PATHS = {
   pause: '<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/>',
   pad: '<path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.3 5H6.7a4 4 0 0 0-4 3.6L2 15.4A3 3 0 0 0 5 19c1 0 1.9-.5 2.5-1.3L9 16h6l1.5 1.7c.6.8 1.5 1.3 2.5 1.3a3 3 0 0 0 3-3.6l-.7-6.8A4 4 0 0 0 17.3 5z"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   clip: '<path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
@@ -150,7 +152,7 @@ let outbox = load('outbox', []);       // noch nicht bestätigte Nachrichten
 let settings = Object.assign({
   sounds: true, notify: true, micId: '', outId: '', echo: true, noise: true,
   quality: '1080p60', hint: 'motion', shareAudio: true,
-  overlay: true, overlayPos: 'top-left', overlayToasts: true, overlaySize: 'm', overlayOpacity: 1, threshold: 0.035,
+  overlay: true, overlayPos: 'top-left', overlayToasts: true, overlaySize: 'm', overlayOpacity: 1, overlayStyle: 'chips', overlayOnly: false, overlayEvents: true, threshold: 0.035,
   msgSound: 'zynk', ringtone: 'zynk', bg: 'stars', bgDim: 0.2, bgBlur: 0, bgAnim: true,
   showActivity: true, customGames: []
 }, load('settings', {}));
@@ -491,7 +493,7 @@ setInterval(() => { const now = Date.now(); for (const [k, b] of chunkBuf) if (n
 function setupConn(c) {
   c.on('open', () => {
     connecting.delete(c.peer);
-    if (isBanned(c.peer)) { try { c.close(); } catch (_) {} return; }
+    if (isBanned(c.peer) || isBlocked(c.peer)) { try { c.close(); } catch (_) {} return; }
     c._last = Date.now();
     if (!connSets.has(c.peer)) connSets.set(c.peer, new Set());
     const set = connSets.get(c.peer);
@@ -507,6 +509,7 @@ function setupConn(c) {
     try {
       rawSend(c, { t: 'hello', profile: publicProfile(), request: !!outgoing[c.peer], known: !!friends[c.peer], iv: myImgVer() });
     } catch (_) {}
+    authOnOpen(c);
     if (!others.length) {
       flushOutbox(c.peer);
       deliverRelayed(c.peer);
@@ -521,6 +524,9 @@ function setupConn(c) {
     c._last = Date.now();
     if (!d || typeof d !== 'object') return;
     try {
+      if (!floodCheck(c, d.t === 'chunk')) return;
+      if (d.t === 'auth-chal') { authOnChal(c, d); return; }
+      if (d.t === 'auth-resp') { authOnResp(c, d); return; }
       if (d.t === 'ping') { enqueue(c, { t: 'pong', ts: d.ts }, false); return; }
       if (d.t === 'pong') { if (typeof d.ts === 'number') peerRTT.set(c.peer, Date.now() - d.ts); return; }
       if (d.t === 'chunk') { onChunk(c.peer, d); return; }
@@ -532,7 +538,7 @@ function setupConn(c) {
     const set = connSets.get(c.peer);
     if (set) {
       set.delete(c);
-      if (!Array.from(set).some((x) => x.open)) { connSets.delete(c.peer); onPeerGone(c.peer); setTimeout(() => connectTo(c.peer), 800); }
+      if (!Array.from(set).some((x) => x.open)) { connSets.delete(c.peer); if (authState.get(c.peer) !== 'bad') authState.delete(c.peer); onPeerGone(c.peer); setTimeout(() => connectTo(c.peer), 800); }
     }
     renderAll();
   });
@@ -576,7 +582,9 @@ function publicProfile() {
     status: me.status, accent: me.accent, bannerColor: me.bannerColor, since: me.since,
     activity: settings.showActivity && me.activity ? me.activity : null,
     ek: myKeys ? myKeys.pub : null,
+    sk: myKeys ? myKeys.spub : null,
     ver: APP_VER,
+    listening: settings.spotify !== false && settings.showActivity ? cleanListening(me.listening) : null,
     nameFx: cleanNameFx(me.nameFx),
     profileFx: cleanProfileFx(me.profileFx)
   };
@@ -600,6 +608,8 @@ function sinceStr(ts) {
 function subLine(id) {
   const a = activityOf(id);
   if (a) return `<span class="playing">${I('pad', 13)} Spielt <b>${esc(a.name)}</b></span>`;
+  const l = listeningOf(id);
+  if (l) return `<span class="playing sp">${SPOTIFY_SVG(12)} Hört <b>${esc(l.title)}</b></span>`;
   const p = person(id);
   return esc(p.customStatus || STATUS[statusOf(id)].label);
 }
@@ -615,7 +625,7 @@ function setActivity(a) {
 function cleanProfile(p, from) {
   if (!p || typeof p !== 'object') return null;
   const old = people[from] || {};
-  return {
+  return pinKeys(from, {
     id: from,
     name: str(p.name, 32).trim() || 'Unbekannt',
     bio: str(p.bio, 300),
@@ -625,13 +635,13 @@ function cleanProfile(p, from) {
     bannerColor: isHex(p.bannerColor) ? p.bannerColor : '#1c1c20',
     since: typeof p.since === 'number' ? p.since : Date.now(),
     activity: cleanActivity(p.activity),
-    ek: typeof p.ek === 'string' && p.ek.length < 200 ? p.ek : (old.ek || null),
     ver: str(p.ver, 12),
+    listening: cleanListening(p.listening),
     nameFx: cleanNameFx(p.nameFx),
     profileFx: cleanProfileFx(p.profileFx),
     avatar: old.avatar || null,
     banner: old.banner || null
-  };
+  }, p);
 }
 function broadcastProfile() {
   for (const id of connSets.keys()) send(id, { t: 'profile', profile: publicProfile(), iv: myImgVer() });
@@ -705,9 +715,10 @@ function onAck(from, id) {
 // =====================================================================
 const typing = {}; // chatKey -> { peerId: ts }
 
-function handle(from, m) {
+function handle(from, m, trusted) {
   if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
-  if (m.t !== 'owner' && isBanned(from)) return;
+  if (m.t !== 'owner' && (isBanned(from) || isBlocked(from))) return;
+  if (!trusted && !authGate(from, m)) return;
   switch (m.t) {
     case 'hello': {
       const p = cleanProfile(m.profile, from);
@@ -717,7 +728,9 @@ function handle(from, m) {
       save('people', people);
       peopleVer++;
       if (m.iv && m.iv !== p.iv) send(from, { t: 'get-img' });
-      if (m.request && !friends[from]) {
+      if (m.request && !friends[from] && settings.allowRequests === false) {
+        // Anfragen sind ausgeschaltet
+      } else if (m.request && !friends[from]) {
         if (outgoing[from]) { makeFriend(from); send(from, { t: 'accept' }); }
         else if (!pending[from]) {
           pending[from] = { ts: Date.now() };
@@ -786,6 +799,8 @@ function handle(from, m) {
       onAck(from, m.id);
       break;
     case 'relay-put': onRelayPut(from, m); break;
+    case 'call-fp': onCallFp(from, m); break;
+    case 'sb': onSoundboard(from, m); break;
     case 'owner': onOwnerMsg(from, m); break;
     case 'census-r': onCensusReply(from, m); break;
     case 'relayed': onRelayed(from, m); break;
@@ -914,7 +929,7 @@ function receiveMsg(key, msg) {
     sfx('msg');
     notify(where ? `${nameOf(msg.from)} (${where})` : nameOf(msg.from), body, person(msg.from).avatar, key);
     if (!document.hasFocus()) {
-      window.api.overlayToast({ name: nameOf(msg.from), avatar: person(msg.from).avatar, accent: person(msg.from).accent, where, text: body });
+      window.api.overlayToast({ name: nameOf(msg.from), avatar: person(msg.from).avatar, accent: person(msg.from).accent, nameFx: person(msg.from).nameFx || null, ring: person(msg.from).profileFx ? person(msg.from).profileFx.r : null, rc: person(msg.from).profileFx ? person(msg.from).profileFx.c : null, where, text: body });
     }
   }
   if (currentChatKey() === key) renderMessages(false);
@@ -1339,6 +1354,7 @@ function attachVoice(id, call, initiator) {
   });
   call.on('stream', (s) => {
     m.stream = s;
+    setTimeout(() => sendCallFp(id, call, 'voice'), 600);
     playAudio(id, s);
     addAnalyser(id, s);
     renderStage();
@@ -1579,7 +1595,7 @@ function attachScreenIn(id, call) {
   if (old && old.call !== call) { try { old.call.close(); } catch (_) {} }
   const entry = { call, stream: null };
   screenIn.set(id, entry);
-  call.on('stream', (s) => { entry.stream = s; renderStage(); });
+  call.on('stream', (s) => { entry.stream = s; renderStage(); setTimeout(() => sendCallFp(id, call, 'screen'), 600); });
   call.on('close', () => {
     if (screenIn.get(id) === entry) { screenIn.delete(id); dropVideo(id); streamStats.delete(id); if (stageFocus === id) stageFocus = null; renderStage(); }
   });
@@ -1689,12 +1705,13 @@ function syncOverlay(force) {
     }
     const list = overlayMembers().map((x) => {
       const p = person(x.id);
-      return { id: x.id, name: p.name, avatar: p.avatar || null, initials: initials(p.name), muted: x.muted, deaf: x.deaf, sharing: x.sharing, me: x.me };
+      const fx = p.profileFx || null;
+      return { id: x.id, name: p.name, avatar: p.avatar || null, initials: initials(p.name), muted: x.muted, deaf: x.deaf, sharing: x.sharing, me: x.me, nameFx: p.nameFx || null, ring: fx ? fx.r : null, rc: fx ? fx.c : null };
     });
-    const sig = room.key + '|' + list.map((x) => [x.id, x.name, (x.avatar || '').length, x.muted, x.deaf, x.sharing].join(',')).join(';');
+    const sig = room.key + '|' + list.map((x) => [x.id, x.name, (x.avatar || '').length, x.muted, x.deaf, x.sharing, JSON.stringify(x.nameFx), x.ring].join(',')).join(';');
     if (!force && sig === overlaySig) return;
     overlaySig = sig;
-    window.api.overlayUpdate({ room: roomLabel(room.key), since: room.since, members: list });
+    window.api.overlayUpdate({ room: roomLabel(room.key), since: room.since, members: list, e2e: list.filter((x) => !x.me).every((x) => isVerified(x.id)) });
     sendOverlayStats();
   }, 30);
 }
@@ -1723,7 +1740,7 @@ function sendOverlayLevels(levels) {
   window.api.overlayLevels({ lv: ids.map((id) => Math.round(Math.min(1, (levels.get(id) || 0) * 7) * 100) / 100), sp: ids.map((id) => (speaking.has(id) ? 1 : 0)) });
 }
 function pushOverlayConfig() {
-  window.api.overlayConfig({ enabled: settings.overlay, position: settings.overlayPos, toasts: settings.overlayToasts, size: settings.overlaySize, opacity: settings.overlayOpacity });
+  window.api.overlayConfig({ enabled: settings.overlay, position: settings.overlayPos, toasts: settings.overlayToasts, size: settings.overlaySize, opacity: settings.overlayOpacity, style: settings.overlayStyle, onlySpeaking: settings.overlayOnly, events: settings.overlayEvents });
 }
 
 // =====================================================================
@@ -1949,6 +1966,7 @@ function renderFriendsPage() {
     html += out.map((id) => row(id, `<span class="muted small">${people[id] ? 'gesendet' : 'wartet bis online…'}</span>
       <button class="icon-btn round danger" data-act="cancel-req" data-id="${id}" title="Zurückziehen">${I('x', 18)}</button>`)).join('') || '<div class="empty-hint">Keine</div>';
   } else {
+    html += heroHTML();
     html += `<div class="list-title">${tab === 'online' ? 'Online' : 'Alle Freunde'} — ${list.length}</div>`;
     html += list.map((id) => row(id, `
       <button class="icon-btn round" data-act="open-dm" data-id="${id}" title="Nachricht">${I('chat', 18)}</button>
@@ -1971,12 +1989,14 @@ function activeNowHTML() {
   for (const id of Object.keys(friends)) {
     if (!isOnline(id)) continue;
     const a = activityOf(id);
+    const l = listeningOf(id);
     let call = null;
     for (const [k, map] of roomPresence) if (map.has(id)) { call = k; break; }
-    if (!a && !call) continue;
+    if (!a && !call && !l) continue;
     items.push(`<div class="an-card" data-act="profile" data-id="${id}">
-      <div class="an-top">${avatarHTML(person(id), 36, id)}<div class="an-text"><b>${nameHTML(person(id))}</b><small>${a ? 'Spielt gerade' : 'Im Sprachchat'}</small></div></div>
+      <div class="an-top">${avatarHTML(person(id), 36, id)}<div class="an-text"><b>${nameHTML(person(id))}</b><small>${a ? 'Spielt gerade' : call ? 'Im Sprachchat' : 'Hört Spotify'}</small></div></div>
       ${a ? `<div class="an-game"><div class="game-ico sm">${I('pad', 18)}</div><div><b>${esc(a.name)}</b><small>${sinceStr(a.since)}</small></div></div>` : ''}
+      ${l ? `<div class="an-game sp"><div class="game-ico sm">${SPOTIFY_SVG(18)}</div><div><b>${esc(l.title)}</b><small>${esc(l.artist)}</small></div><button class="icon-btn sm" data-act="listen-along" data-id="${id}" title="Mithören">${I('play', 14)}</button></div>` : ''}
       ${call ? `<div class="an-call">${I('speaker', 14)} ${esc(roomLabel(call))}</div>` : ''}
     </div>`);
   }
@@ -1990,7 +2010,7 @@ function renderChatView(force) {
   const p = isDM ? person(view.peer) : null;
   const inThisCall = isDM && room && room.key === roomKeyDM(view.peer);
   $('#main-head').innerHTML = isDM ? `
-    <div class="head-title clickable" data-act="profile" data-id="${p.id}">${avatarHTML(p, 28, p.id)}<b>${nameHTML(p)}</b><small class="muted">${esc(p.customStatus || '')}</small></div>
+    <div class="head-title clickable" data-act="profile" data-id="${p.id}">${avatarHTML(p, 28, p.id)}<b>${nameHTML(p)}</b>${secBadgeHTML(p.id)}<small class="muted">${esc(p.customStatus || '')}</small></div>
     <div class="head-actions">
       ${inThisCall ? '' : `<button class="icon-btn" data-act="call" data-id="${p.id}" title="Sprachanruf starten">${I('phone')}</button>`}
       <button class="icon-btn" data-act="call-share" data-id="${p.id}" title="Anrufen und Bildschirm streamen">${I('screen')}</button>
@@ -2105,11 +2125,12 @@ function profileCardHTML(id, compact, noActions) {
       <h3>${nameHTML(p)}</h3>
       <div class="pc-status"><i class="sdot inline s-${st}"></i>${STATUS[st].label}${p.customStatus ? ' • ' + esc(p.customStatus) : ''}</div>
       ${activityOf(id) ? `<div class="pc-sec"><small>SPIELT GERADE</small><div class="game-card"><div class="game-ico">${I('pad', 26)}</div><div><b>${esc(activityOf(id).name)}</b><span>${sinceStr(activityOf(id).since)}</span></div></div></div>` : ''}
+      ${listeningCardHTML(id, compact)}
       ${p.bio ? `<div class="pc-sec"><small>ÜBER MICH</small><p>${fmtText(p.bio)}</p></div>` : ''}
       <div class="pc-sec"><small>DABEI SEIT</small><p>${new Date(p.since || Date.now()).toLocaleDateString('de-DE', { day: '2-digit', month: 'short', year: 'numeric' })}</p></div>
       <div class="pc-sec"><small>FREUNDESCODE</small><p class="mono">${esc(id)}</p></div>
       ${!compact && !noActions && !isMe ? `<div class="pc-actions">
-        ${friends[id] ? `<button class="btn primary" data-act="open-dm" data-id="${id}">${I('chat', 16)} Nachricht</button><button class="btn" data-act="call" data-id="${id}">${I('phone', 16)} Anrufen</button>` :
+        ${isBlocked(id) ? `<button class="btn" data-act="unblock" data-id="${id}">Entblocken</button>` : friends[id] ? `<button class="btn primary" data-act="open-dm" data-id="${id}">${I('chat', 16)} Nachricht</button><button class="btn" data-act="call" data-id="${id}">${I('phone', 16)} Anrufen</button><button class="icon-btn danger" data-act="block" data-id="${id}" title="Blockieren">${I('shield', 16)}</button>` :
         pending[id] ? `<button class="btn primary" data-act="accept" data-id="${id}">Anfrage annehmen</button>` :
         outgoing[id] ? `<button class="btn" disabled>Anfrage gesendet</button>` :
         `<button class="btn primary" data-act="add-direct" data-id="${id}">${I('userPlus', 16)} Freund hinzufügen</button>`}
@@ -2250,6 +2271,7 @@ function renderStage() {
       ${stageFocus ? `<button class="ctrl" data-act="exit-theater" title="Zurück zum Chat">${I('chat', 22)}</button>` : ''}
       <button class="ctrl ${muted || deafened ? 'off' : ''}" data-act="mute" title="Mikro">${I(muted || deafened ? 'micOff' : 'mic', 22)}</button>
       <button class="ctrl ${deafened ? 'off' : ''}" data-act="deafen" title="Ton">${I(deafened ? 'headOff' : 'head', 22)}</button>
+ <button class="ctrl" data-act="soundboard" title="Soundboard">${I('music', 22)}</button>
       <button class="ctrl ${screenStream ? 'live' : ''}" data-act="share" title="${screenStream ? 'Stream beenden' : 'Bildschirm übertragen'}">${I(screenStream ? 'screenOff' : 'screen', 22)}</button>
       <button class="ctrl hang" data-act="leave" title="Auflegen">${I('hangup', 24)}</button>
     </div>`;
@@ -2642,6 +2664,7 @@ function openSettings(section = 'profile') {
         <button data-sec="voice">${I('mic', 16)} Sprache & Audio</button>
         <button data-sec="stream">${I('screen', 16)} Streaming</button>
         ${isOwner() ? `<button data-sec="owner" class="fx-nav own-nav">${I('crown', 16)} Owner-Panel</button>` : ''}
+        <button data-sec="security">${I('shield', 16)} Sicherheit</button>
         <button data-sec="effects" class="fx-nav">${I('sparkle', 16)} Effekte <b class="new-pill">NEU</b></button>
         <button data-sec="design">${I('palette', 16)} Design</button>
         <button data-sec="overlay">${I('layers', 16)} Overlay</button>
@@ -2671,6 +2694,7 @@ function openSettings(section = 'profile') {
         if (sec === 'notify') return drawNotify();
         if (sec === 'design') return drawDesign();
         if (sec === 'effects') return drawEffects();
+        if (sec === 'security') return drawSecurity(body, () => sec === 'security');
         if (sec === 'owner' && isOwner()) return ownerPanel(body, () => sec === 'owner');
         if (sec === 'games') return drawGames();
         return drawAbout();
@@ -2861,10 +2885,14 @@ function openSettings(section = 'profile') {
       }
 
       function drawOverlay() {
+        const prevHash = () => `#demo&pos=${settings.overlayPos}&size=${settings.overlaySize}&style=${settings.overlayStyle}&only=${settings.overlayOnly ? 1 : 0}&op=${settings.overlayOpacity}&me=${encodeURIComponent(me.name)}${me.nameFx ? '&fx=' + me.nameFx.s : ''}`;
         body.innerHTML = `<h2>Overlay</h2>
-          <p class="muted">Zeigt im Spiel an, wer im Sprachchat ist und wer gerade redet, dazu deinen Stream-Status und neue Nachrichten.</p>
+          <p class="muted">Zeigt im Spiel, wer im Call ist und wer gerade redet, dazu deinen Stream, neue Nachrichten und wer beitritt.</p>
+          <div class="ov-prev"><iframe data-ovprev src="overlay.html${prevHash()}" tabindex="-1"></iframe><span class="ov-prev-tag">LIVE-VORSCHAU</span></div>
           <label class="switch-row"><input type="checkbox" data-c="overlay" ${settings.overlay ? 'checked' : ''}><span>Overlay aktivieren</span></label>
-          <label class="switch-row"><input type="checkbox" data-c="overlayToasts" ${settings.overlayToasts ? 'checked' : ''}><span>Neue Nachrichten im Overlay anzeigen</span></label>
+          <div class="field"><span>Stil</span><div class="seg">
+            ${[['chips', 'Schwebend'], ['panel', 'Karte']].map(([k, l]) => `<button type="button" data-style="${k}" class="${settings.overlayStyle === k ? 'active' : ''}">${l}</button>`).join('')}
+          </div></div>
           <div class="field"><span>Position</span><div class="pos-grid">
             ${[['top-left', 'Oben links'], ['top-right', 'Oben rechts'], ['bottom-left', 'Unten links'], ['bottom-right', 'Unten rechts']].map(([k, l]) => `<button type="button" data-pos="${k}" class="${settings.overlayPos === k ? 'active' : ''}">${l}</button>`).join('')}
           </div></div>
@@ -2872,13 +2900,19 @@ function openSettings(section = 'profile') {
             ${[['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']].map(([k, l]) => `<button type="button" data-size="${k}" class="${settings.overlaySize === k ? 'active' : ''}">${l}</button>`).join('')}
           </div></div>
           <div class="field"><span>Deckkraft</span><input type="range" min="0.3" max="1" step="0.05" value="${settings.overlayOpacity}" data-op></div>
-          <p class="muted small">Ein-/Ausblenden: <kbd>Strg</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></p>
+          <label class="switch-row"><input type="checkbox" data-c="overlayOnly" ${settings.overlayOnly ? 'checked' : ''}><span>Nur zeigen, wer gerade redet</span></label>
+          <label class="switch-row"><input type="checkbox" data-c="overlayToasts" ${settings.overlayToasts ? 'checked' : ''}><span>Neue Nachrichten im Overlay</span></label>
+          <label class="switch-row"><input type="checkbox" data-c="overlayEvents" ${settings.overlayEvents ? 'checked' : ''}><span>Anzeigen, wer beitritt, geht oder streamt</span></label>
+          <p class="muted small">Ein-/Ausblenden: <kbd>Strg</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> · Beim Stummschalten erscheint kurz eine Anzeige in der Mitte.</p>
           <div class="info-box">${I('info', 18)}<div>Das Overlay funktioniert bei Spielen im <b>Fenster-</b> oder <b>randlosen Vollbildmodus</b>. Im exklusiven Vollbild zeichnet Windows nichts über das Spiel.</div></div>`;
-        body.querySelectorAll('[data-c]').forEach((c) => c.addEventListener('change', () => { setOpt(c.dataset.c, c.checked); pushOverlayConfig(); }));
+        const refresh = () => { const f = body.querySelector('[data-ovprev]'); if (f) f.src = 'overlay.html' + prevHash(); f && f.contentWindow && f.contentWindow.location.reload(); };
+        body.querySelectorAll('[data-c]').forEach((c) => c.addEventListener('change', () => { setOpt(c.dataset.c, c.checked); pushOverlayConfig(); refresh(); }));
         body.querySelectorAll('[data-pos]').forEach((b) => b.addEventListener('click', () => { setOpt('overlayPos', b.dataset.pos); pushOverlayConfig(); drawOverlay(); }));
         body.querySelectorAll('[data-size]').forEach((b) => b.addEventListener('click', () => { setOpt('overlaySize', b.dataset.size); pushOverlayConfig(); drawOverlay(); }));
+        body.querySelectorAll('[data-style]').forEach((b) => b.addEventListener('click', () => { setOpt('overlayStyle', b.dataset.style); pushOverlayConfig(); drawOverlay(); }));
         const op = body.querySelector('[data-op]');
         op.addEventListener('input', () => { setOpt('overlayOpacity', Number(op.value)); pushOverlayConfig(); });
+        op.addEventListener('change', refresh);
       }
 
       function drawNotify() {
@@ -2898,9 +2932,12 @@ function openSettings(section = 'profile') {
 
       async function drawGames() {
         const a = me.activity;
+        setTimeout(() => { const sp = body.querySelector('[data-spot]'); if (sp) sp.addEventListener('change', async () => { settings.spotify = sp.checked; save('settings', settings); const d = await window.api.spotifyEnable(sp.checked); spotifyState = d || spotifyState; setListening(sp.checked ? spotifyState.track : null); broadcastProfile(); drawGames(); }); }, 0);
         body.innerHTML = `<h2>Spiele & Aktivität</h2>
           <p class="muted">Zynk erkennt automatisch, was du gerade spielst, und zeigt es deinen Freunden auf deinem Profil.</p>
-          <label class="switch-row"><input type="checkbox" data-c="showActivity" ${settings.showActivity ? 'checked' : ''}><span>„Spielt gerade“ anzeigen</span></label>
+          <label class="switch-row"><input type="checkbox" data-c="showActivity" ${settings.showActivity ? 'checked' : ''}><span>Aktivität anzeigen („Spielt gerade“, Spotify)</span></label>
+          <div class="sp-connect ${settings.spotify !== false ? 'on' : ''}">${SPOTIFY_SVG(34)}<div><b>Spotify mit Zynk verbinden</b><small>${settings.spotify === false ? 'Aus – deine Freunde sehen nicht, was du hörst.' : spotifyState.track ? `Verbunden · hört gerade <b>${esc(spotifyState.track.title)}</b> – ${esc(spotifyState.track.artist)}` : spotifyState.running ? 'Verbunden · gerade läuft nichts' : 'Verbunden · öffne die Spotify-App auf deinem PC'}</small></div>
+            <label class="switch"><input type="checkbox" data-spot ${settings.spotify !== false ? 'checked' : ''}><i></i></label></div>
           <div class="field"><span>Gerade erkannt</span>
             ${a ? `<div class="game-card big"><div class="game-ico">${I('pad', 26)}</div><div><b>${esc(a.name)}</b><span>${sinceStr(a.since)}</span></div></div>` : '<div class="muted small">Gerade läuft kein bekanntes Spiel.</div>'}
           </div>
@@ -2933,8 +2970,10 @@ function openSettings(section = 'profile') {
 
       function drawDesign() {
         const img = load('bgimg', null);
+        setTimeout(() => body.querySelectorAll('[data-glow]').forEach((b) => b.addEventListener('click', () => { settings.uiGlow = b.dataset.glow; save('settings', settings); applyGlow(); drawDesign(); })), 0);
         body.innerHTML = `<h2>Design</h2>
-          <p class="muted">Wähle den Hintergrund für Zynk.</p>
+          <div class="field"><span>LEUCHTFARBE</span><div class="glow-row">${Object.entries(GLOWS).map(([k, g]) => `<button type="button" class="glow-sw ${(settings.uiGlow || 'silver') === k ? 'on' : ''}" data-glow="${k}" style="--c:rgb(${g.rgb});background:radial-gradient(circle at 35% 30%, rgb(${g.rgb}), rgba(${g.rgb},.25) 70%, #0b0b0e)"><small>${g.label}</small></button>`).join('')}</div></div>
+          <p class="muted" style="margin-top:28px">Wähle den Hintergrund für Zynk.</p>
           <div class="theme-grid">
             ${Object.entries(BG_THEMES).map(([k, t]) => `<button type="button" class="theme ${settings.bg === k ? 'active' : ''}" data-bg="${k}">
               <div class="theme-prev">${k === 'image' ? (img ? `<img src="${imgURL(img)}" alt="">` : I('image', 26)) : `<img src="${themePreview(k)}" alt="">`}</div>
@@ -3005,6 +3044,34 @@ const BG_THEMES = {
   image: { label: 'Eigenes Bild', prev: '' }
 };
 const bg = { w: 0, h: 0, dpr: 1, th: null, stars: [], shoot: [], drops: [], blobs: [], stat: null, last: 0, raf: 0, nextShoot: 0 };
+const GLOWS = {
+  silver: { label: 'Silber', rgb: '255, 255, 255' }, ice: { label: 'Eis', rgb: '120, 200, 255' }, blood: { label: 'Rot', rgb: '255, 70, 85' },
+  toxic: { label: 'Neon', rgb: '90, 255, 140' }, gold: { label: 'Gold', rgb: '255, 200, 90' }, violet: { label: 'Violett', rgb: '170, 120, 255' }, rose: { label: 'Rosa', rgb: '255, 110, 200' }
+};
+function applyGlow() { const g = GLOWS[settings.uiGlow] || GLOWS.silver; document.documentElement.style.setProperty('--glow', g.rgb); }
+function heroHTML() {
+  const h = new Date().getHours();
+  const hi = h < 5 ? 'Noch wach' : h < 11 ? 'Guten Morgen' : h < 17 ? 'Hey' : h < 22 ? 'Guten Abend' : 'Noch wach';
+  const fr = Object.keys(friends);
+  const online = fr.filter(isOnline).length;
+  let inCall = 0, playing = 0, music = 0;
+  for (const id of fr) {
+    if (!isOnline(id)) continue;
+    if (activityOf(id)) playing++;
+    if (listeningOf(id)) music++;
+    for (const [, map] of roomPresence) if (map.has(id)) { inCall++; break; }
+  }
+  return `<div class="hero">
+    <div class="hero-top">${avatarHTML(me, 52, me.id)}<div><h2>${hi}, ${nameHTML(me)}</h2><p>${online ? `${online} ${online === 1 ? 'Freund ist' : 'Freunde sind'} gerade online` : 'Gerade ist es ruhig – lad deine Freunde ein'}</p></div></div>
+    <div class="hero-stats">
+      <div class="hs ${online ? 'live' : ''}"><b>${online}</b><small>online</small></div>
+      <div class="hs"><b>${inCall}</b><small>im Call</small></div>
+      <div class="hs"><b>${playing}</b><small>zocken gerade</small></div>
+      <div class="hs"><b>${music}</b><small>hören Musik</small></div>
+    </div>
+    <div class="hero-acts"><button class="btn primary" data-act="tab" data-tab="add">${I('userPlus', 16)} Freund hinzufügen</button><button class="btn" data-act="new-server">${I('plus', 16)} Server erstellen</button><button class="btn" data-act="settings" data-sec="effects">${I('sparkle', 16)} Effekte</button></div>
+  </div>`;
+}
 function applyBackground() {
   const th = BG_THEMES[settings.bg] ? settings.bg : 'stars';
   const img = th === 'image' ? load('bgimg', null) : null;
@@ -3587,6 +3654,10 @@ const ACT = {
   'remove-attach': () => { pendingImg = null; renderAttachPreview(); },
   'attach-file': async () => { const f = await pickAnyFile(); if (f) attachFile(f); },
   'remove-file': () => { pendingFile = null; renderAttachPreview(); },
+  'listen-along': (el) => listenAlong(el.dataset.id),
+  soundboard: (el) => soundboardPop(el),
+  block: async (el) => { const ok = await confirmBox('Blockieren?', `${nameOf(el.dataset.id)} kann dir dann nichts mehr schicken, dich nicht anrufen und keine Verbindung zu dir aufbauen.`, 'Blockieren'); if (ok) { document.querySelectorAll('.modal-back').forEach((m) => m.remove()); blockUser(el.dataset.id); } },
+  unblock: (el) => { unblockUser(el.dataset.id); document.querySelectorAll('.modal-back').forEach((m) => m.remove()); },
   'owner-update': () => { try { window.api.checkUpdate(); } catch (_) {} toast('Update wird gesucht …'); },
   'file-dl': (el) => startDownload(el.dataset.id, el.dataset.from),
   'file-cancel': (el) => cancelDownload(el.dataset.id),
@@ -3651,6 +3722,19 @@ document.addEventListener('drop', (e) => {
   if (f) attachFile(f);
 });
 window.addEventListener('focus', () => { markRead(); renderRail(); renderSidebar(); });
+document.addEventListener('click', async (e) => {
+  const a = e.target.closest && e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  const url = a.getAttribute('href') || '';
+  if (!/^https?:\/\//i.test(url)) return;
+  if (settings.linkWarn !== false) {
+    let host = url; try { host = new URL(url).host; } catch (_) {}
+    const ok = await confirmBox('Link öffnen?', `Du verlässt Zynk und öffnest ${host}. Öffne nur Links von Leuten, denen du vertraust.`, 'Öffnen');
+    if (!ok) return;
+  }
+  window.api.openExternal(url);
+}, true);
 
 // =====================================================================
 //  2.3: Verschlüsselung (für Zustellung über Freunde)
@@ -3666,17 +3750,25 @@ function unb64(s) { const bin = atob(s); const u = new Uint8Array(bin.length); f
 let myKeys = null;
 async function initKeys() {
   try {
-    const k = load('keys', null);
-    if (k && k.priv && k.pub) {
-      myKeys = { priv: await crypto.subtle.importKey('jwk', k.priv, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']), pub: k.pub };
-      return;
+    let k = load('keys', null);
+    let changed = false;
+    if (!k || !k.priv || !k.pub) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+      k = { priv: await crypto.subtle.exportKey('jwk', kp.privateKey), pub: b64(await crypto.subtle.exportKey('raw', kp.publicKey)) };
+      changed = true;
     }
-    const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
-    const priv = await crypto.subtle.exportKey('jwk', kp.privateKey);
-    const pub = b64(await crypto.subtle.exportKey('raw', kp.publicKey));
-    save('keys', { priv, pub });
-    myKeys = { priv: kp.privateKey, pub };
-    broadcastProfile();
+    if (!k.spriv || !k.spub) {
+      const sp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      k.spriv = await crypto.subtle.exportKey('jwk', sp.privateKey);
+      k.spub = b64(await crypto.subtle.exportKey('raw', sp.publicKey));
+      changed = true;
+    }
+    if (changed) save('keys', k);
+    myKeys = {
+      priv: await crypto.subtle.importKey('jwk', k.priv, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']), pub: k.pub,
+      spriv: await crypto.subtle.importKey('jwk', k.spriv, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']), spub: k.spub
+    };
+    if (changed) broadcastProfile();
   } catch (e) { console.warn('Schlüssel', e); }
 }
 const sharedKeys = new Map();
@@ -3768,7 +3860,7 @@ async function onRelayed(via, m) {
   try { p = await unseal(origin, m); } catch (_) { p = null; }
   if (!p || typeof p !== 'object' || !RELAYABLE.has(p.t) || p.id !== m.eid) return;
   p.ack = false;
-  handle(origin, p);
+  handle(origin, p, true);
   send(via, { t: 'relay-ack', eid: m.eid, from: origin });
   if (isConnected(origin)) send(origin, { t: 'ack', id: p.id });
 }
@@ -4284,6 +4376,446 @@ function ownerPanel(body, isCur) {
 }
 
 // =====================================================================
+//  2.5: Sicherheit – Ende-zu-Ende-Prüfung jeder Verbindung
+//  Jede Person hat einen eigenen Signatur-Schlüssel. Beim Verbinden
+//  unterschreibt jeder die Verschlüsselungs-Fingerabdrücke (DTLS) der
+//  Verbindung. Ein Angreifer dazwischen (auch der Vermittlungsdienst)
+//  fällt dadurch sofort auf.
+// =====================================================================
+const authState = new Map();   // peerId -> 'pending' | 'ok' | 'legacy' | 'bad'
+const authQueue = new Map();   // peerId -> [msg]
+let secAlerts = load('secalerts', {}); // peerId -> { ts, why }
+let blocked = load('blocked', {});
+const AUTH_FREE = new Set(['hello', 'profile', 'get-img', 'pimg']);
+function fpOf(pc, which) {
+  try {
+    const d = pc && (which === 'local' ? pc.localDescription : pc.remoteDescription);
+    const m = d && /a=fingerprint:\S+ ([0-9A-Fa-f:]+)/.exec(d.sdp || '');
+    return m ? m[1].toUpperCase() : '';
+  } catch (_) { return ''; }
+}
+async function signText(text) { return b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, myKeys.spriv, te(text))); }
+const verifyKeys = new Map();
+async function verifyText(spubB64, text, sig) {
+  try {
+    let k = verifyKeys.get(spubB64);
+    if (!k) { k = await crypto.subtle.importKey('raw', unb64(spubB64), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']); verifyKeys.set(spubB64, k); }
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, unb64(sig), te(text));
+  } catch (_) { return false; }
+}
+function isVerified(id) { return authState.get(id) === 'ok'; }
+function secStatus(id) {
+  if (secAlerts[id]) return 'bad';
+  return authState.get(id) || (people[id] && people[id].sk ? 'known' : 'unknown');
+}
+function authOnOpen(c) {
+  if (!isConnected(c.peer) || !authState.has(c.peer) || authState.get(c.peer) === 'bad') authState.set(c.peer, 'pending');
+  c._nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
+  try { rawSend(c, { t: 'auth-chal', n: c._nonce }); } catch (_) {}
+  setTimeout(() => {
+    if (!c.open || c._authed) return;
+    const p = people[c.peer];
+    if (p && p.sk) secFail(c, 'Keine gültige Bestätigung erhalten');
+    else if (authState.get(c.peer) === 'pending') authOk(c, 'legacy');
+  }, 15000);
+}
+async function authOnChal(c, d) {
+  if (typeof d.n !== 'string' || d.n.length > 64 || !myKeys || !myKeys.spriv) return;
+  const text = `zynk-auth-v1|${me.id}|${c.peer}|${d.n}|${fpOf(c.peerConnection, 'local')}|${fpOf(c.peerConnection, 'remote')}`;
+  try { rawSend(c, { t: 'auth-resp', sig: await signText(text) }); } catch (_) {}
+}
+async function authOnResp(c, d) {
+  const p = people[c.peer];
+  if (!p || !p.sk || typeof d.sig !== 'string') return;
+  const text = `zynk-auth-v1|${c.peer}|${me.id}|${c._nonce}|${fpOf(c.peerConnection, 'remote')}|${fpOf(c.peerConnection, 'local')}`;
+  if (await verifyText(p.sk, text, d.sig)) authOk(c, 'ok');
+  else secFail(c, 'Unterschrift passt nicht – jemand versucht sich als diese Person auszugeben oder hängt sich dazwischen');
+}
+function authOk(c, level) {
+  c._authed = true;
+  if (authState.get(c.peer) !== 'ok') authState.set(c.peer, level);
+  const q = authQueue.get(c.peer) || [];
+  authQueue.delete(c.peer);
+  for (const m of q) handle(c.peer, m);
+  renderAll();
+  syncOverlay(true);
+}
+function secFail(c, why) {
+  authState.set(c.peer, 'bad');
+  authQueue.delete(c.peer);
+  const p = people[c.peer];
+  const first = !secAlerts[c.peer];
+  secAlerts[c.peer] = { ts: Date.now(), why };
+  save('secalerts', secAlerts);
+  try { c.close(); } catch (_) {}
+  if (first) {
+    toast(`Sicherheitswarnung: Verbindung zu ${p ? p.name : c.peer} blockiert`, 'err');
+    try { sfx('req'); } catch (_) {}
+  }
+  renderAll();
+}
+// Wird von handle() gefragt: darf diese Nachricht schon verarbeitet werden?
+function authGate(from, m) {
+  if (AUTH_FREE.has(m.t) || m.t === 'owner' || m.t === 'census-r') return true;
+  const st = authState.get(from);
+  if (st === 'ok' || st === 'legacy') return true;
+  if (st === 'bad') return false;
+  // Ältere Zynk-Version ohne Schlüssel: nicht warten, sondern als „verschlüsselt, ungeprüft“ zulassen
+  if (people[from] && !people[from].sk && isConnected(from)) { authState.set(from, 'legacy'); return true; }
+  const q = authQueue.get(from) || [];
+  if (q.length < 400) q.push(m);
+  authQueue.set(from, q);
+  return false;
+}
+// Schlüssel festhalten (wie bei Signal): einmal gelernt, nie still überschrieben
+function pinKeys(from, p, raw) {
+  const old = people[from] || {};
+  const sk = typeof raw.sk === 'string' && raw.sk.length < 200 ? raw.sk : null;
+  const ek = typeof raw.ek === 'string' && raw.ek.length < 200 ? raw.ek : null;
+  p.sk = old.sk || sk;
+  p.ek = old.sk ? old.ek : (old.ek || ek);
+  p.verified = !!old.verified && p.sk === old.sk;
+  if (old.sk && sk && sk !== old.sk) {
+    p.pendingKeys = { sk, ek };
+    if (!secAlerts[from]) { secAlerts[from] = { ts: Date.now(), why: 'Der Sicherheitsschlüssel hat sich geändert' }; save('secalerts', secAlerts); }
+  } else if (old.sk && !sk) {
+    if (!secAlerts[from]) { secAlerts[from] = { ts: Date.now(), why: 'Die Gegenseite hat keinen Sicherheitsschlüssel mehr (älteres oder gefälschtes Zynk)' }; save('secalerts', secAlerts); }
+  } else if (old.pendingKeys) p.pendingKeys = old.pendingKeys;
+  return p;
+}
+function trustNewKeys(id) {
+  const p = people[id];
+  if (!p) return;
+  if (p.pendingKeys) { p.sk = p.pendingKeys.sk; p.ek = p.pendingKeys.ek; delete p.pendingKeys; }
+  else { p.sk = null; }
+  p.verified = false;
+  delete secAlerts[id];
+  save('secalerts', secAlerts);
+  authState.delete(id);
+  save('people', people);
+  peopleVer++;
+  connectTo(id);
+  renderAll();
+}
+// Sicherheitsnummer zum Vergleichen (wie bei Signal/WhatsApp)
+async function safetyNumber(a, b) {
+  const keys = [a, b].filter(Boolean).sort();
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te('zynk-safety|' + keys.join('|'))));
+  let out = '';
+  for (let i = 0; i < 12; i++) out += String(((h[i * 2] << 8) | h[i * 2 + 1]) % 100000).padStart(5, '0') + (i % 4 === 3 ? '\n' : ' ');
+  return out.trim();
+}
+// Anrufe & Streams: auch deren Verschlüsselung wird gegengeprüft
+function sendCallFp(id, call, kind) {
+  const pc = call && call.peerConnection;
+  if (!pc) return;
+  send(id, { t: 'call-fp', kind, l: fpOf(pc, 'local'), r: fpOf(pc, 'remote') });
+}
+function onCallFp(from, m) {
+  if (typeof m.l !== 'string' || typeof m.r !== 'string') return;
+  const mem = members.get(from);
+  const cands = [];
+  if (m.kind === 'voice' && mem && mem.voice) cands.push(mem.voice);
+  if (m.kind === 'screen') { const o = screenOut.get(from); if (o) cands.push(o); const i = screenIn.get(from); if (i) cands.push(i.call); }
+  if (!cands.length) return;
+  const ok = cands.some((c) => { const pc = c.peerConnection; return pc && fpOf(pc, 'local') === m.r && fpOf(pc, 'remote') === m.l; });
+  if (!ok) {
+    for (const c of cands) { try { c.close(); } catch (_) {} }
+    toast(`Sicherheitswarnung: ${nameOf(from)}s ${m.kind === 'voice' ? 'Anruf' : 'Stream'} wurde unterbrochen – die Verschlüsselung passte nicht`, 'err');
+  }
+}
+// Blockieren
+function isBlocked(id) { return !!blocked[id]; }
+function blockUser(id) {
+  blocked[id] = { ts: Date.now(), name: nameOf(id) };
+  save('blocked', blocked);
+  const set = connSets.get(id);
+  if (set) for (const c of Array.from(set)) { try { c.close(); } catch (_) {} }
+  if (pending[id]) { delete pending[id]; save('pending', pending); }
+  renderAll();
+  toast(`${nameOf(id)} blockiert`, 'ok');
+}
+function unblockUser(id) { delete blocked[id]; save('blocked', blocked); connectTo(id); renderAll(); }
+// Flut-Schutz: zu viele Nachrichten pro Sekunde = Verbindung trennen
+function floodCheck(c, isChunk) {
+  const now = Date.now();
+  if (!c._fw || now - c._fw > 1000) { c._fw = now; c._fc = 0; c._fk = 0; }
+  if (isChunk) c._fk++; else c._fc++;
+  if (c._fc > 150 || c._fk > 900) { try { c.close(); } catch (_) {} return false; }
+  return true;
+}
+function secBadgeHTML(id) {
+  const st = secStatus(id);
+  if (st === 'ok') return `<span class="sec-badge ok" title="Ende-zu-Ende verschlüsselt und bestätigt">${I('lock', 12)} Ende-zu-Ende verschlüsselt</span>`;
+  if (st === 'bad') return `<span class="sec-badge bad" data-act="settings" data-sec="security" title="Sicherheitswarnung">${I('shield', 12)} Sicherheitswarnung</span>`;
+  if (st === 'legacy') return `<span class="sec-badge" title="Verschlüsselt, aber dein Freund hat eine ältere Zynk-Version ohne Identitätsprüfung">${I('lock', 12)} Verschlüsselt</span>`;
+  return '';
+}
+function drawSecurity(body, isCur) {
+  const myNum = myKeys && myKeys.spub ? myKeys.spub : '';
+  const ids = Object.keys(friends);
+  body.innerHTML = `<h2>Sicherheit & Privatsphäre</h2>
+    <div class="sec-hero">${I('lock', 26)}<div><b>Ende-zu-Ende verschlüsselt</b><p>Nachrichten, Dateien, Anrufe und Streams gehen verschlüsselt direkt von PC zu PC. Jede Verbindung wird zusätzlich mit eurem persönlichen Schlüssel unterschrieben. Niemand dazwischen kann mitlesen oder sich als dein Freund ausgeben – auch kein Server.</p></div></div>
+    <div class="field"><span>FREUNDE</span><div class="sec-list">${ids.map((id) => {
+      const p = person(id), st = secStatus(id), al = secAlerts[id];
+      const lbl = st === 'ok' ? `<span class="sec-badge ok">${I('lock', 12)} Geprüft</span>` : st === 'bad' ? `<span class="sec-badge bad">${I('shield', 12)} Warnung</span>` : st === 'legacy' ? '<span class="sec-badge">Alte Version</span>' : `<span class="sec-badge">${p.sk ? 'Schlüssel bekannt' : 'Noch nicht verbunden'}</span>`;
+      return `<div class="sec-row">${avatarHTML(p, 32, id)}<div class="sec-main"><b>${nameHTML(p)}${p.verified ? ` <span class="sec-v" title="Von dir persönlich bestätigt">${I('check', 12)}</span>` : ''}</b>${al ? `<small class="sec-why">${esc(al.why)}</small>` : ''}</div>${lbl}
+        ${p.sk ? `<button class="btn sm" data-sec-num="${esc(id)}">Sicherheitsnummer</button>` : ''}
+        ${al ? `<button class="btn sm danger" data-sec-trust="${esc(id)}">Neuem Schlüssel vertrauen</button>` : ''}</div>`;
+    }).join('') || '<p class="muted">Noch keine Freunde.</p>'}</div></div>
+    <div class="field"><span>PRIVATSPHÄRE</span>
+      <label class="switch-row"><input type="checkbox" data-sc="allowRequests" ${settings.allowRequests !== false ? 'checked' : ''}><span>Freundschaftsanfragen erlauben</span></label>
+      <label class="switch-row"><input type="checkbox" data-sc="linkWarn" ${settings.linkWarn !== false ? 'checked' : ''}><span>Vor dem Öffnen von Links nachfragen</span></label>
+    </div>
+    <div class="field"><span>BLOCKIERT</span><div class="sec-list">${Object.entries(blocked).map(([id, b]) => `<div class="sec-row"><div class="sec-main"><b>${esc(b.name || id)}</b><small class="mono">${esc(id)}</small></div><button class="btn sm" data-unblock="${esc(id)}">Entblocken</button></div>`).join('') || '<p class="muted">Niemand blockiert.</p>'}</div></div>
+    <div class="info-box">${I('info', 18)}<div>Heruntergeladene Dateien werden für Windows als „aus dem Internet“ markiert, damit der Virenschutz sie prüft. Programme (.exe) öffnet Zynk nur nach Nachfrage.</div></div>
+    <p class="muted small">Dein Schlüssel-Fingerabdruck: <span class="mono">${esc(myNum.slice(0, 32))}…</span></p>`;
+  body.onclick = async (e) => {
+    if (!isCur()) return;
+    const n = e.target.closest('[data-sec-num]'), t = e.target.closest('[data-sec-trust]'), u = e.target.closest('[data-unblock]');
+    if (n) {
+      const id = n.dataset.secNum, p = person(id);
+      const num = await safetyNumber(myKeys.spub, p.sk);
+      modal(`<div class="sec-num-box"><h3>Sicherheitsnummer mit ${nameHTML(p)}</h3><p class="muted">Vergleicht diese Zahlen, am besten im Call oder persönlich. Wenn bei euch beiden genau das Gleiche steht, ist niemand dazwischen.</p><pre class="sec-num">${esc(num)}</pre>
+        <div class="mfoot"><button class="btn" data-close>Schließen</button><button class="btn primary" data-close data-confirm-v="${esc(id)}">${p.verified ? 'Bestätigung entfernen' : 'Stimmt überein – bestätigen'}</button></div></div>`, {
+        onMount: (el) => el.querySelector('[data-confirm-v]').addEventListener('click', () => { p.verified = !p.verified; save('people', people); peopleVer++; drawSecurity(body, isCur); })
+      });
+    }
+    if (t) {
+      const ok = await confirmBox('Neuem Schlüssel vertrauen?', 'Mach das nur, wenn du sicher bist, dass dein Freund Zynk neu installiert hat. Frag ihn am besten vorher persönlich oder im Call.', 'Vertrauen');
+      if (ok) { trustNewKeys(t.dataset.secTrust); drawSecurity(body, isCur); }
+    }
+    if (u) { unblockUser(u.dataset.unblock); drawSecurity(body, isCur); }
+  };
+  body.onchange = (e) => { if (!isCur()) return; const k = e.target.dataset && e.target.dataset.sc; if (k) { settings[k] = e.target.checked; save('settings', settings); } };
+}
+
+// =====================================================================
+//  2.5: Soundboard – Sounds im Call, die alle hören
+// =====================================================================
+let _noise = null;
+function noiseBuf() {
+  const ctx = ac();
+  if (_noise) return _noise;
+  _noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+  const d = _noise.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  return _noise;
+}
+function sbOsc(out, type, f, t, d, vol, f2, a = 0.005) {
+  const ctx = ac(), o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  o.connect(g).connect(out); o.start(t); o.stop(t + d + 0.05);
+  return o;
+}
+function sbNoise(out, t, d, vol, type = 'highpass', freq = 6000, f2, q = 0.8) {
+  const ctx = ac(), s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  s.buffer = noiseBuf(); f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
+  if (f2) f.frequency.exponentialRampToValueAtTime(f2, t + d);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  s.connect(f).connect(g).connect(out); s.start(t, Math.random()); s.stop(t + d + 0.05);
+}
+function sbKick(out, t, vol = 0.9, f1 = 160, f2 = 45, d = 0.35) { sbOsc(out, 'sine', f1, t, d, vol, f2, 0.002); }
+const SOUNDBOARD = {
+  airhorn: { label: 'Airhorn', icon: '📯', play(out, t) {
+    for (const [s, d] of [[0, 0.16], [0.2, 0.16], [0.4, 0.75]]) for (const f of [415, 418, 554, 830]) {
+      const ctx = ac(), o = ctx.createOscillator(), g = ctx.createGain(), bp = ctx.createBiquadFilter();
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(f * 0.97, t + s); o.frequency.linearRampToValueAtTime(f, t + s + 0.05);
+      bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 0.7;
+      g.gain.setValueAtTime(0.0001, t + s); g.gain.exponentialRampToValueAtTime(0.09, t + s + 0.02); g.gain.setValueAtTime(0.09, t + s + d - 0.05); g.gain.exponentialRampToValueAtTime(0.0001, t + s + d);
+      o.connect(bp).connect(g).connect(out); o.start(t + s); o.stop(t + s + d + 0.05);
+    }
+  } },
+  rimshot: { label: 'Ba-dum-tss', icon: '🥁', play(out, t) {
+    sbKick(out, t, 0.7, 220, 110, 0.18); sbNoise(out, t, 0.08, 0.25, 'bandpass', 2000);
+    sbKick(out, t + 0.2, 0.7, 170, 85, 0.2); sbNoise(out, t + 0.2, 0.08, 0.25, 'bandpass', 1800);
+    sbNoise(out, t + 0.48, 1.4, 0.35, 'highpass', 7000); sbKick(out, t + 0.48, 0.6, 120, 50, 0.3);
+  } },
+  trombone: { label: 'Traurig', icon: '🎺', play(out, t) {
+    const notes = [[311, 0.45], [294, 0.45], [277, 0.45], [262, 1.3]];
+    let s = 0;
+    for (const [f, d] of notes) {
+      const ctx = ac(), o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(f, t + s);
+      if (d > 1) { const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 5.5; lg.gain.value = 6; lfo.connect(lg).connect(o.frequency); lfo.start(t + s); lfo.stop(t + s + d); o.frequency.linearRampToValueAtTime(f * 0.94, t + s + d); }
+      lp.type = 'lowpass'; lp.frequency.setValueAtTime(500, t + s); lp.frequency.linearRampToValueAtTime(1600, t + s + 0.12); lp.frequency.linearRampToValueAtTime(700, t + s + d);
+      g.gain.setValueAtTime(0.0001, t + s); g.gain.exponentialRampToValueAtTime(0.22, t + s + 0.04); g.gain.setValueAtTime(0.22, t + s + d - 0.08); g.gain.exponentialRampToValueAtTime(0.0001, t + s + d);
+      o.connect(lp).connect(g).connect(out); o.start(t + s); o.stop(t + s + d + 0.05);
+      s += d + 0.04;
+    }
+  } },
+  applause: { label: 'Applaus', icon: '👏', play(out, t) {
+    for (let i = 0; i < 140; i++) { const s = Math.random() * 2.6, env = Math.min(1, s * 3) * Math.max(0, 1 - Math.max(0, s - 1.6)); sbNoise(out, t + s, 0.05, 0.22 * env + 0.01, 'bandpass', 900 + Math.random() * 2200, null, 1.2); }
+  } },
+  boing: { label: 'Boing', icon: '🌀', play(out, t) {
+    const ctx = ac(), o = ctx.createOscillator(), g = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(420, t + 0.12);
+    lfo.frequency.value = 18; lg.gain.setValueAtTime(90, t); lg.gain.exponentialRampToValueAtTime(1, t + 0.9);
+    lfo.connect(lg).connect(o.frequency);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.4, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.95);
+    o.connect(g).connect(out); o.start(t); lfo.start(t); o.stop(t + 1); lfo.stop(t + 1);
+  } },
+  laser: { label: 'Laser', icon: '⚡', play(out, t) { for (let i = 0; i < 3; i++) sbOsc(out, 'square', 1900, t + i * 0.13, 0.22, 0.12, 180); } },
+  boom: { label: 'Explosion', icon: '💥', play(out, t) { sbKick(out, t, 1, 90, 30, 1.2); sbNoise(out, t, 2.2, 0.8, 'lowpass', 2400, 120); sbNoise(out, t, 0.25, 0.4, 'highpass', 3000); } },
+  coin: { label: 'Coin', icon: '🪙', play(out, t) { sbOsc(out, 'square', 988, t, 0.09, 0.1); sbOsc(out, 'square', 1319, t + 0.08, 0.5, 0.1); } },
+  levelup: { label: 'Level Up', icon: '⭐', play(out, t) { [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => sbOsc(out, 'square', f, t + i * 0.07, i === 5 ? 0.6 : 0.12, 0.08)); } },
+  drumroll: { label: 'Trommelwirbel', icon: '🥁', play(out, t) {
+    let s = 0, gap = 0.09;
+    while (s < 1.8) { sbNoise(out, t + s, 0.07, 0.18 + s * 0.08, 'bandpass', 1800, null, 0.6); sbKick(out, t + s, 0.15, 200, 140, 0.06); s += gap; gap = Math.max(0.035, gap * 0.94); }
+    sbNoise(out, t + 1.85, 1.8, 0.5, 'highpass', 5000); sbKick(out, t + 1.85, 0.9);
+  } },
+  crickets: { label: 'Grillen', icon: '🦗', play(out, t) { for (let c = 0; c < 6; c++) for (let i = 0; i < 4; i++) sbOsc(out, 'sine', 4300 + (c % 2) * 300, t + c * 0.42 + i * 0.045, 0.035, 0.06); } },
+  alarm: { label: 'Alarm', icon: '🚨', play(out, t) { for (let i = 0; i < 6; i++) sbOsc(out, 'square', i % 2 ? 660 : 880, t + i * 0.22, 0.21, 0.08, null, 0.01); } },
+  victory: { label: 'Sieg', icon: '🏆', play(out, t) {
+    const n = [[523, 0.13], [523, 0.13], [523, 0.13], [523, 0.45], [415, 0.45], [466, 0.45], [523, 0.25], [466, 0.12], [523, 0.9]];
+    let s = 0; for (const [f, d] of n) { sbOsc(out, 'triangle', f, t + s, d, 0.22, null, 0.01); sbOsc(out, 'square', f * 2, t + s, d, 0.03, null, 0.01); s += d + 0.02; }
+  } },
+  whoosh: { label: 'Whoosh', icon: '💨', play(out, t) { sbNoise(out, t, 0.7, 0.6, 'bandpass', 400, 5000, 2); } }
+};
+let sbCustom = load('sbcustom', []); // [{ id, name, data }]
+const sbCache = new Map();            // id -> AudioBuffer
+let sbLast = 0;
+async function sbBuffer(id, data) {
+  if (sbCache.has(id)) return sbCache.get(id);
+  const res = await fetch(data);
+  const buf = await ac().decodeAudioData(await res.arrayBuffer());
+  sbCache.set(id, buf);
+  return buf;
+}
+async function sbPlayLocal(key, data) {
+  if (settings.sbOn === false || deafened) return;
+  const ctx = ac(), out = ctx.createGain();
+  out.gain.value = clamp(settings.sbVol == null ? 0.7 : settings.sbVol, 0, 1);
+  out.connect(ctx.destination);
+  const t = ctx.currentTime + 0.03;
+  if (SOUNDBOARD[key]) return SOUNDBOARD[key].play(out, t);
+  if (key.startsWith('c:') && typeof data === 'string') {
+    try { const s = ctx.createBufferSource(); s.buffer = await sbBuffer(key, data); s.connect(out); s.start(t); s.stop(t + 7); } catch (_) {}
+  }
+}
+function sbShow(from, label) {
+  const slot = $('#stage-slot');
+  if (!slot) return;
+  const el = document.createElement('div');
+  el.className = 'sb-float';
+  el.innerHTML = `${avatarHTML(person(from), 22)}<span>${nameHTML(person(from))}</span><b>${esc(label)}</b>`;
+  slot.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+function sbSend(key) {
+  if (!room) return toast('Das Soundboard geht nur im Call');
+  const now = Date.now();
+  if (now - sbLast < 1500) return;
+  sbLast = now;
+  let msg = { t: 'sb', room: room.key, key };
+  let label = SOUNDBOARD[key] ? SOUNDBOARD[key].label : '';
+  if (key.startsWith('c:')) {
+    const c = sbCustom.find((x) => 'c:' + x.id === key);
+    if (!c) return;
+    msg = Object.assign(msg, { name: c.name, data: c.data, h: hashStr(c.data) });
+    label = c.name;
+  }
+  sbPlayLocal(key, msg.data);
+  sbShow(me.id, label);
+  for (const id of roomPeers(room.key)) if (members.has(id)) send(id, msg);
+}
+const sbRecv = new Map(); // Anti-Spam pro Person
+function onSoundboard(from, m) {
+  if (!room || m.room !== room.key || !members.has(from) || typeof m.key !== 'string') return;
+  const now = Date.now();
+  if (now - (sbRecv.get(from) || 0) < 1200) return;
+  sbRecv.set(from, now);
+  let key = m.key, label = '';
+  if (SOUNDBOARD[key]) label = SOUNDBOARD[key].label;
+  else if (key.startsWith('c:') && typeof m.data === 'string' && /^data:audio\/(mpeg|mp3|ogg|wav|x-wav|webm|mp4|aac|x-m4a);/.test(m.data) && m.data.length < 700000) { key = 'c:' + from + ':' + str(m.h, 20); label = str(m.name, 24) || 'Sound'; }
+  else return;
+  sbPlayLocal(key, m.data);
+  sbShow(from, label);
+}
+function soundboardPop(anchor) {
+  if ($('.sb-pop')) { $$('.sb-pop').forEach((m) => m.remove()); return; }
+  const pop = document.createElement('div');
+  pop.className = 'sb-pop';
+  const draw = () => {
+    pop.innerHTML = `<div class="sb-head"><b>Soundboard</b><small>Alle im Call hören es</small></div>
+      <div class="sb-grid">${Object.entries(SOUNDBOARD).map(([k, s]) => `<button type="button" class="sb-btn" data-sb="${k}"><span class="sb-ico">${s.icon}</span><span>${esc(s.label)}</span></button>`).join('')}
+      ${sbCustom.map((c) => `<button type="button" class="sb-btn own" data-sb="c:${esc(c.id)}"><span class="sb-ico">♪</span><span>${esc(c.name)}</span><i data-sbdel="${esc(c.id)}" title="Löschen">×</i></button>`).join('')}
+      <button type="button" class="sb-btn add" data-sbadd><span class="sb-ico">+</span><span>Eigener Sound</span></button></div>
+      <div class="sb-foot"><span>Lautstärke</span><input type="range" min="0" max="1" step="0.05" value="${settings.sbVol == null ? 0.7 : settings.sbVol}" data-sbvol></div>`;
+  };
+  draw();
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(10, Math.min(r.left + r.width / 2 - pop.offsetWidth / 2, window.innerWidth - pop.offsetWidth - 10)) + 'px';
+  pop.style.top = Math.max(10, r.top - pop.offsetHeight - 12) + 'px';
+  pop.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-sbdel]');
+    if (del) { e.stopPropagation(); sbCustom = sbCustom.filter((x) => x.id !== del.dataset.sbdel); save('sbcustom', sbCustom); draw(); return; }
+    const b = e.target.closest('[data-sb]');
+    if (b) { sbSend(b.dataset.sb); b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 300); return; }
+    if (e.target.closest('[data-sbadd]')) {
+      const f = await pickAnyFile();
+      if (!f) return;
+      if (!/^audio\//.test(f.type)) return toast('Bitte eine Audiodatei (mp3, ogg, wav)', 'err');
+      if (f.size > 500000) return toast('Maximal 500 KB (ca. 5 Sekunden)', 'err');
+      const data = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(f); });
+      try { const buf = await ac().decodeAudioData(await (await fetch(data)).arrayBuffer()); if (buf.duration > 7) return toast('Maximal 7 Sekunden', 'err'); } catch (_) { return toast('Datei konnte nicht gelesen werden', 'err'); }
+      sbCustom.push({ id: uid().replace(/[^a-z0-9]/gi, '').slice(0, 12), name: f.name.replace(/\.[^.]+$/, '').slice(0, 20), data });
+      if (sbCustom.length > 24) sbCustom.shift();
+      save('sbcustom', sbCustom); draw();
+    }
+  });
+  pop.addEventListener('input', (e) => { if (e.target.matches('[data-sbvol]')) { settings.sbVol = Number(e.target.value); save('settings', settings); } });
+  setTimeout(() => document.addEventListener('mousedown', function off(ev) { if (!pop.contains(ev.target) && !ev.target.closest('[data-act="soundboard"]')) { pop.remove(); document.removeEventListener('mousedown', off); } }), 0);
+}
+
+// =====================================================================
+//  2.5: Spotify – zeigt, was du gerade hörst, und Freunde können mithören
+// =====================================================================
+const SPOTIFY_SVG = (s = 14) => `<svg class="sp-ico" width="${s}" height="${s}" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#1ed760"/><path d="M6.5 9.3c3.8-1.1 8-.8 11.2 1.1M7.2 12.4c3.1-.9 6.4-.6 9.1 1M7.8 15.3c2.5-.7 5-.5 7.1.8" stroke="#000" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>`;
+let spotifyState = { running: false, track: null };
+function cleanListening(l) {
+  if (!l || typeof l !== 'object' || typeof l.title !== 'string' || !l.title.trim()) return null;
+  return { title: l.title.slice(0, 120), artist: str(l.artist, 80), since: typeof l.since === 'number' ? Math.min(l.since, Date.now()) : Date.now() };
+}
+function listeningOf(id) {
+  if (id === me.id) return settings.spotify !== false && settings.showActivity ? me.listening || null : null;
+  if (!isOnline(id)) return null;
+  return person(id).listening || null;
+}
+let spTimer = 0;
+function setListening(t) {
+  t = cleanListening(t);
+  const k = (x) => (x ? x.artist + '|' + x.title : '');
+  if (k(t) === k(me.listening)) return;
+  me.listening = t;
+  clearTimeout(spTimer);
+  spTimer = setTimeout(() => { broadcastProfile(); }, 800);
+  renderAll();
+}
+function initSpotify() {
+  window.api.on('spotify', (d) => { spotifyState = d || { running: false, track: null }; setListening(spotifyState.track); });
+  if (settings.spotify !== false && window.api.spotifyEnable) window.api.spotifyEnable(true).then((d) => { spotifyState = d || spotifyState; setListening(spotifyState.track); }).catch(() => {});
+}
+function listenAlong(id) {
+  const l = id === me.id ? me.listening : person(id).listening;
+  if (!l) return;
+  window.api.openExternal('spotify:search:' + encodeURIComponent(`${l.title} ${l.artist}`.trim()));
+  toast(`Spotify öffnet „${l.title}“`, 'ok');
+}
+function listeningCardHTML(id, compact) {
+  const l = listeningOf(id);
+  if (!l) return '';
+  return `<div class="pc-sec"><small>HÖRT AUF SPOTIFY</small><div class="sp-card">
+    <div class="sp-art">${SPOTIFY_SVG(26)}<div class="sp-eq"><i></i><i></i><i></i></div></div>
+    <div class="sp-txt"><b title="${esc(l.title)}">${esc(l.title)}</b><span>${esc(l.artist)}</span></div>
+    ${id !== me.id && !compact ? `<button class="btn sm sp-btn" data-act="listen-along" data-id="${esc(id)}">${I('play', 13)} Mithören</button>` : ''}
+  </div></div>`;
+}
+
+// =====================================================================
 //  Start
 // =====================================================================
 let booted = false;
@@ -4292,10 +4824,11 @@ function boot() {
   booted = true;
   if (!me.status) me.status = 'online';
   document.body.classList.toggle('no-fx-anim', settings.fxAnim === false);
-  initKeys().then(() => initOwner());
+  applyGlow();
   pushOverlayConfig();
   renderAll();
-  startPeer();
+  initKeys().then(() => initOwner()).finally(() => startPeer());
+  try { initSpotify(); } catch (_) {}
   setInterval(connectAll, 6000);
   setInterval(() => { renderTyping(); }, 1500);
   window.api.on('hotkey', (k) => { if (k === 'mute') toggleMute(); if (k === 'deafen') toggleDeafen(); });
