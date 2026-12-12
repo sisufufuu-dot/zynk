@@ -134,7 +134,7 @@ const I = (name, size = 20) => `<svg class="ico" width="${size}" height="${size}
 // =====================================================================
 const DB = (window.api && window.api.loadAll()) || {};
 const saveTimers = {};
-function load(k, d) { return Object.prototype.hasOwnProperty.call(DB, k) ? DB[k] : d; }
+function load(k, d) { return Object.prototype.hasOwnProperty.call(DB, k) && DB[k] !== null ? DB[k] : d; }
 function save(k, v) {
   DB[k] = v;
   clearTimeout(saveTimers[k]);
@@ -584,6 +584,7 @@ function publicProfile() {
     ek: myKeys ? myKeys.pub : null,
     sk: myKeys ? myKeys.spub : null,
     ver: APP_VER,
+    kid: license ? license.kid : null,
     listening: settings.spotify !== false && settings.showActivity ? cleanListening(me.listening) : null,
     nameFx: cleanNameFx(me.nameFx),
     profileFx: cleanProfileFx(me.profileFx)
@@ -636,6 +637,7 @@ function cleanProfile(p, from) {
     since: typeof p.since === 'number' ? p.since : Date.now(),
     activity: cleanActivity(p.activity),
     ver: str(p.ver, 12),
+    kid: Number.isInteger(p.kid) && p.kid > 0 && p.kid <= 100000 ? p.kid : null,
     listening: cleanListening(p.listening),
     nameFx: cleanNameFx(p.nameFx),
     profileFx: cleanProfileFx(p.profileFx),
@@ -721,6 +723,7 @@ function handle(from, m, trusted) {
   if (!trusted && !authGate(from, m)) return;
   switch (m.t) {
     case 'hello': {
+      if (m.known && wantRestore()) send(from, { t: 'bk-get' });
       const p = cleanProfile(m.profile, from);
       if (!p) return;
       p.iv = (people[from] && people[from].iv) || null;
@@ -800,6 +803,10 @@ function handle(from, m, trusted) {
       break;
     case 'relay-put': onRelayPut(from, m); break;
     case 'call-fp': onCallFp(from, m); break;
+    case 'moved': onMoved(from, m); break;
+    case 'bk-put': onBackupPut(from, m); break;
+    case 'bk-get': onBackupGet(from); break;
+    case 'bk': onBackup(from, m); break;
     case 'sb': onSoundboard(from, m); break;
     case 'owner': onOwnerMsg(from, m); break;
     case 'census-r': onCensusReply(from, m); break;
@@ -3020,6 +3027,7 @@ function openSettings(section = 'profile') {
           <p class="by-big">powered by Siad &amp; Anton</p>
           <div class="info-box">${I('info', 18)}<div>Alles läuft direkt zwischen euren PCs (WebRTC). Ein öffentlicher Vermittlungsdienst (PeerJS) hilft nur beim ersten Verbindungsaufbau; Nachrichten, Sprache und Streams gehen nicht darüber. Nachrichten an Offline-Freunde werden zugestellt, sobald ihr beide wieder online seid.</div></div>
           <div class="code-card"><div><small class="muted">DEIN FREUNDESCODE</small><div class="code">${esc(me.id)}</div></div><button class="btn" data-act="copy-code">${I('copy', 16)} Kopieren</button></div>
+          <div class="acct-card">${I('user', 18)}<div><small class="muted">ANGEMELDET ALS</small><b>${esc(account ? account.user : '–')}</b>${license ? `<small class="muted">Beta-Key #${license.kid}</small>` : ''}</div><button class="btn sm danger" data-act="logout">Abmelden</button></div>
           ${isOwner() ? `<p class="muted small">${I('crown', 14)} Du bist Owner dieser Zynk-Version.</p>` : `<button class="btn ghost sm own-import" data-own-import>${I('crown', 14)} Owner-Schlüssel importieren</button>`}
         </div>`;
         const imp = body.querySelector('[data-own-import]');
@@ -3654,6 +3662,7 @@ const ACT = {
   'remove-attach': () => { pendingImg = null; renderAttachPreview(); },
   'attach-file': async () => { const f = await pickAnyFile(); if (f) attachFile(f); },
   'remove-file': () => { pendingFile = null; renderAttachPreview(); },
+  logout: () => logout(),
   'listen-along': (el) => listenAlong(el.dataset.id),
   soundboard: (el) => soundboardPop(el),
   block: async (el) => { const ok = await confirmBox('Blockieren?', `${nameOf(el.dataset.id)} kann dir dann nichts mehr schicken, dich nicht anrufen und keine Verbindung zu dir aufbauen.`, 'Blockieren'); if (ok) { document.querySelectorAll('.modal-back').forEach((m) => m.remove()); blockUser(el.dataset.id); } },
@@ -4206,6 +4215,7 @@ function ownerState() {
 }
 function isBanned(id) { return !!ownerState().banned[id]; }
 function applyOwnerState() {
+  if (!me || !me.id) return;
   const st = ownerState();
   for (const id of Object.keys(st.banned)) {
     if (id === me.id) continue;
@@ -4230,6 +4240,7 @@ function applyOwnerState() {
     break;
   }
   if (typeof window.__ownerRefresh === 'function') window.__ownerRefresh();
+  checkLicenseRevoked();
   renderAll();
 }
 // ---------- Netzwerk-Scan: Anfrage läuft durchs ganze Netz, Antworten verschlüsselt zurück ----------
@@ -4239,7 +4250,7 @@ async function onCensus(from, c, o) {
   for (const id of connSets.keys()) if (id !== from) send(id, { t: 'owner', raw: o.raw, sig: o.sig });
   if (from === null || typeof c.ek !== 'string' || !myKeys) return;
   try {
-    const report = { id: me.id, name: me.name, ver: APP_VER, status: me.status, friends: Object.keys(friends).length, groups: Object.keys(groups).length, activity: me.activity ? me.activity.name : null };
+    const report = { id: me.id, name: me.name, ver: APP_VER, kid: license ? license.kid : null, status: me.status, friends: Object.keys(friends).length, groups: Object.keys(groups).length, activity: me.activity ? me.activity.name : null };
     const pub = await crypto.subtle.importKey('raw', unb64(c.ek), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
     const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: pub }, myKeys.priv, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -4255,7 +4266,7 @@ async function onCensusReply(from, m) {
       const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: pub }, myKeys.priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
       const r = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(m.iv) }, k, unb64(m.ct))));
       if (!r || typeof r.id !== 'string' || !/^zynk-[a-z0-9]{6,24}$/.test(r.id)) return;
-      census[r.id] = { id: r.id, name: str(r.name, 32), ver: str(r.ver, 12), status: str(r.status, 12), friends: Number(r.friends) || 0, groups: Number(r.groups) || 0, activity: r.activity ? str(r.activity, 60) : null, seen: Date.now() };
+      census[r.id] = { id: r.id, name: str(r.name, 32), ver: str(r.ver, 12), kid: Number.isInteger(r.kid) ? r.kid : null, status: str(r.status, 12), friends: Number(r.friends) || 0, groups: Number(r.groups) || 0, activity: r.activity ? str(r.activity, 60) : null, seen: Date.now() };
       save('census', census);
       if (typeof window.__ownerRefresh === 'function') window.__ownerRefresh();
     } catch (_) {}
@@ -4286,9 +4297,9 @@ async function importOwnerKey() {
 }
 function ownerUsers() {
   const all = {};
-  for (const [id, p] of Object.entries(people)) all[id] = { id, name: p.name, ver: p.ver || '', online: isConnected(id), activity: p.activity ? p.activity.name : null, friend: !!friends[id] };
-  for (const [id, r] of Object.entries(census)) all[id] = Object.assign(all[id] || {}, { id, name: r.name, ver: r.ver, seen: r.seen, friends: r.friends, groups: r.groups, activity: r.activity, online: isConnected(id) || (Date.now() - r.seen < 15 * 60000) });
-  all[me.id] = Object.assign(all[me.id] || {}, { id: me.id, name: me.name, ver: APP_VER, online: true, me: true });
+  for (const [id, p] of Object.entries(people)) all[id] = { id, name: p.name, ver: p.ver || '', kid: p.kid || null, online: isConnected(id), activity: p.activity ? p.activity.name : null, friend: !!friends[id] };
+  for (const [id, r] of Object.entries(census)) all[id] = Object.assign(all[id] || {}, { id, name: r.name, ver: r.ver, kid: r.kid || (all[id] && all[id].kid) || null, seen: r.seen, friends: r.friends, groups: r.groups, activity: r.activity, online: isConnected(id) || (Date.now() - r.seen < 15 * 60000) });
+  all[me.id] = Object.assign(all[me.id] || {}, { id: me.id, name: me.name, ver: APP_VER, kid: license ? license.kid : null, online: true, me: true });
   return Object.values(all).sort((a, b) => (b.online - a.online) || String(a.name).localeCompare(String(b.name)));
 }
 function ownerPanel(body, isCur) {
@@ -4300,6 +4311,9 @@ function ownerPanel(body, isCur) {
     const onl = users.filter((u) => u.online).length;
     const q = (body.querySelector('[data-oq]') || {}).value || '';
     const list = users.filter((u) => !q || (u.name + ' ' + u.id).toLowerCase().includes(q.toLowerCase()));
+    const kidCount = {};
+    for (const u of users) if (u.kid) kidCount[u.kid] = (kidCount[u.kid] || 0) + 1;
+    const revoked = revokedKids();
     const verCount = {};
     for (const u of users) if (u.ver) verCount[u.ver] = (verCount[u.ver] || 0) + 1;
     const sc = body.scrollTop;
@@ -4320,6 +4334,8 @@ function ownerPanel(body, isCur) {
           return `<div class="own-user ${b ? 'banned' : ''}">
             <i class="sdot inline ${u.online ? 's-online' : 's-offline'}"></i>
             <div class="ou-main"><b>${esc(u.name || '?')}${u.me ? ' (du)' : ''}</b><small class="mono">${esc(u.id)}</small></div>
+            <div class="ou-key ${u.kid && kidCount[u.kid] > 1 ? 'dup' : ''} ${u.kid && revoked.has(u.kid) ? 'rev' : ''}" title="${u.kid && kidCount[u.kid] > 1 ? 'Dieser Key wird von mehreren benutzt!' : 'Beta-Key-Nummer'}">${u.kid ? 'Key #' + u.kid + (kidCount[u.kid] > 1 ? ' ⚠' : '') : u.me ? 'Owner' : 'kein Key'}</div>
+            ${u.kid && !u.me ? (revoked.has(u.kid) ? `<button class="btn sm" data-o="unrevoke" data-kid="${u.kid}">Key frei</button>` : `<button class="btn sm" data-o="revoke" data-kid="${u.kid}" data-name="${esc(u.name || '')}">Key sperren</button>`) : ''}
             <div class="ou-meta"><span>${u.ver ? 'v' + esc(u.ver) : '–'}</span><small>${u.online ? 'online' : 'zuletzt ' + fmtAgo(u.seen)}${u.activity ? ' · spielt ' + esc(u.activity) : ''}${u.friends != null ? ' · ' + u.friends + ' Freunde' : ''}</small></div>
             ${u.me ? '' : b ? `<button class="btn sm" data-o="unban" data-id="${esc(u.id)}">Entsperren</button>` : `<button class="btn sm danger" data-o="ban" data-id="${esc(u.id)}" data-name="${esc(u.name || '')}">Sperren</button>`}
           </div>`;
@@ -4339,7 +4355,7 @@ function ownerPanel(body, isCur) {
       </div>
       <div class="own-sec">
         <h3>Verlauf</h3>
-        <div class="own-log">${ownerCmds.slice().reverse().slice(0, 25).map((o) => { const c = parsedCmd(o); const t = { ban: 'Gesperrt', unban: 'Entsperrt', announce: 'Ankündigung', minver: 'Mindestversion' }[c.type] || c.type; return `<div><small>${new Date(c.ts).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small><b>${esc(t)}</b><span>${esc(c.name || c.target || c.title || c.version || '')}</span></div>`; }).join('') || '<p class="muted">Noch keine Befehle.</p>'}</div>
+        <div class="own-log">${ownerCmds.slice().reverse().slice(0, 25).map((o) => { const c = parsedCmd(o); const t = { ban: 'Gesperrt', unban: 'Entsperrt', announce: 'Ankündigung', minver: 'Mindestversion', revoke: 'Key gesperrt', unrevoke: 'Key frei' }[c.type] || c.type; return `<div><small>${new Date(c.ts).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small><b>${esc(t)}</b><span>${esc((c.kid ? '#' + c.kid + ' ' : '') + (c.name || c.target || c.title || c.version || ''))}</span></div>`; }).join('') || '<p class="muted">Noch keine Befehle.</p>'}</div>
       </div>`;
     body.scrollTop = sc;
   };
@@ -4358,6 +4374,11 @@ function ownerPanel(body, isCur) {
       if (ok) { await ownerSend('ban', { target: b.dataset.id, name: b.dataset.name, reason }); toast('Gesperrt', 'ok'); }
     }
     if (o === 'unban') { await ownerSend('unban', { target: b.dataset.id }); toast('Entsperrt', 'ok'); }
+    if (o === 'revoke') {
+      const ok = await confirmBox(`Key #${b.dataset.kid} sperren?`, 'Jeder, der diesen Key benutzt, wird sofort aus Zynk ausgesperrt und braucht einen neuen Key.', 'Key sperren');
+      if (ok) { await ownerSend('revoke', { kid: Number(b.dataset.kid), name: b.dataset.name }); toast('Key gesperrt', 'ok'); }
+    }
+    if (o === 'unrevoke') { await ownerSend('unrevoke', { kid: Number(b.dataset.kid) }); toast('Key wieder frei', 'ok'); }
     if (o === 'announce') {
       const title = body.querySelector('[data-ot]').value.trim(), text = body.querySelector('[data-ox]').value.trim();
       if (!text) return toast('Schreib erst eine Nachricht', 'err');
@@ -4816,6 +4837,363 @@ function listeningCardHTML(id, compact) {
 }
 
 // =====================================================================
+//  2.6: Konten (Benutzername + Passwort) – ohne Server
+//  Aus Benutzername + Passwort werden dein Freundescode und deine
+//  Schlüssel berechnet. Auf jedem PC kommt dasselbe raus: du bist wieder du.
+//  Freunde, Server und Profil liegen verschlüsselt als Backup bei deinen
+//  Freunden und kommen nach dem Anmelden automatisch zurück.
+// =====================================================================
+let account = load('account', null);   // { user, bk, restore }
+let backups = load('backups', {});     // Freund -> verschlüsseltes Backup von ihm
+const B32 = 'abcdefghijkmnpqrstuvwxyz23456789';
+async function sha256(...parts) {
+  const len = parts.reduce((n, p) => n + p.length, 0), all = new Uint8Array(len);
+  let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', all));
+}
+function pkcs8P256(d) {
+  const hdr = new Uint8Array([0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20]);
+  const der = new Uint8Array(hdr.length + 32); der.set(hdr); der.set(d, hdr.length); return der;
+}
+async function ecFromSeed(seed, alg, usages) {
+  for (let i = 0; i < 8; i++) {
+    const d = i ? await sha256(seed, new Uint8Array([i])) : seed;
+    try {
+      const k = await crypto.subtle.importKey('pkcs8', pkcs8P256(d), { name: alg, namedCurve: 'P-256' }, true, usages);
+      const jwk = await crypto.subtle.exportKey('jwk', k);
+      const pubKey = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y }, { name: alg, namedCurve: 'P-256' }, true, alg === 'ECDSA' ? ['verify'] : []);
+      return { jwk, pub: b64(await crypto.subtle.exportKey('raw', pubKey)) };
+    } catch (_) {}
+  }
+  throw new Error('Schlüssel konnten nicht berechnet werden');
+}
+const normUser = (u) => String(u || '').trim().toLowerCase();
+async function deriveAccount(user, pass) {
+  const u = normUser(user);
+  const base = await crypto.subtle.importKey('raw', te(pass), 'PBKDF2', false, ['deriveBits']);
+  const master = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: te('zynk-account-v1|' + u), iterations: 310000 }, base, 256));
+  const sub = (label) => sha256(master, te('|' + label));
+  const idb = await sub('id');
+  const id = 'zynk-' + Array.from(idb.slice(0, 12)).map((b) => B32[b % 32]).join('');
+  const ecdh = await ecFromSeed(await sub('ecdh'), 'ECDH', ['deriveKey']);
+  const ecdsa = await ecFromSeed(await sub('ecdsa'), 'ECDSA', ['sign']);
+  const bk = b64(await sub('backup'));
+  return { id, keys: { priv: ecdh.jwk, pub: ecdh.pub, spriv: ecdsa.jwk, spub: ecdsa.pub }, bk };
+}
+// ---------- Anmelde-Bildschirm ----------
+function showAuth() {
+  return new Promise((resolve) => {
+    const hasOld = !!(me && me.id);
+    let mode = hasOld ? 'register' : 'login';
+    const el = document.createElement('div');
+    el.id = 'key-gate';
+    document.body.appendChild(el);
+    const draw = () => {
+      el.innerHTML = `<div class="kg-bg"></div>
+        <div class="kg-card auth">
+          <div class="kg-logo">${LOGO(56)}</div>
+          <div class="auth-tabs"><button type="button" data-m="login" class="${mode === 'login' ? 'on' : ''}">Anmelden</button><button type="button" data-m="register" class="${mode === 'register' ? 'on' : ''}">Konto erstellen</button></div>
+          ${hasOld && mode === 'register' ? `<div class="auth-note">${I('info', 15)}<span>Dein jetziges Profil <b>${esc(me.name)}</b> mit Freunden und Chats wird auf das neue Konto übertragen. Deine Freunde merken das automatisch.</span></div>` : ''}
+          <form data-auth>
+            ${mode === 'register' && !hasOld ? '<input data-a="name" maxlength="32" placeholder="Anzeigename (wie dich andere sehen)">' : ''}
+            <input data-a="user" maxlength="24" placeholder="Benutzername" autocomplete="username" spellcheck="false">
+            <input data-a="pass" type="password" placeholder="Passwort" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}">
+            ${mode === 'register' ? '<input data-a="pass2" type="password" placeholder="Passwort wiederholen" autocomplete="new-password">' : ''}
+            <button class="btn primary" type="submit">${mode === 'login' ? 'Anmelden' : 'Konto erstellen'}</button>
+          </form>
+          <div class="kg-err" id="auth-err"></div>
+          ${mode === 'register' ? `<div class="auth-warn">${I('shield', 15)}<span><b>Merk dir dein Passwort gut.</b> Zynk hat keinen Server, deshalb kann niemand es zurücksetzen. Mit Benutzername + Passwort kommst du auf jedem PC wieder in dein Konto.</span></div>` : `<small class="kg-foot">Neuer PC oder neu installiert? Einfach anmelden – Freunde, Server und Profil kommen von deinen Freunden zurück.</small>`}
+        </div>`;
+      el.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.m; draw(); }));
+      const f = el.querySelector('[data-auth]'), err = el.querySelector('#auth-err');
+      setTimeout(() => (el.querySelector('[data-a="name"]') || el.querySelector('[data-a="user"]')).focus(), 50);
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const v = (k) => { const i = el.querySelector(`[data-a="${k}"]`); return i ? i.value : ''; };
+        const user = v('user').trim(), pass = v('pass');
+        if (!/^[a-zA-Z0-9_.\-äöüÄÖÜß]{3,24}$/.test(user)) return (err.textContent = 'Benutzername: 3–24 Zeichen (Buchstaben, Zahlen, _ . -)');
+        if (pass.length < 8) return (err.textContent = 'Das Passwort braucht mindestens 8 Zeichen');
+        if (mode === 'register' && pass !== v('pass2')) return (err.textContent = 'Die Passwörter sind nicht gleich');
+        if (mode === 'register' && normUser(user) === pass.toLowerCase()) return (err.textContent = 'Passwort und Benutzername dürfen nicht gleich sein');
+        const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Einen Moment …'; err.textContent = '';
+        try {
+          const acc = await deriveAccount(user, pass);
+          if (mode === 'register') await finishRegister(acc, user, v('name').trim());
+          else {
+            if (hasOld && me.id !== acc.id) {
+              const ok = await confirmBox('Anderes Konto?', `Auf diesem PC ist das Profil „${me.name}“. Wenn du dich mit einem anderen Konto anmeldest, wird es hier ersetzt.`, 'Anmelden');
+              if (!ok) { btn.disabled = false; btn.textContent = 'Anmelden'; return; }
+              wipeLocal();
+            }
+            finishLogin(acc, user);
+          }
+          el.querySelector('.kg-card').classList.add('ok');
+          setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 450); resolve(); }, 450);
+        } catch (ex) { err.textContent = 'Fehler: ' + (ex && ex.message ? ex.message : ex); btn.disabled = false; btn.textContent = mode === 'login' ? 'Anmelden' : 'Konto erstellen'; }
+      });
+    };
+    draw();
+  });
+}
+const LOCAL_KEEP = new Set(['settings', 'license', 'ownerkey', 'ownercmds', 'seenann', 'bgimg']);
+function wipeLocal() {
+  for (const k of Object.keys(DB)) if (!LOCAL_KEEP.has(k)) save(k, null);
+  friends = {}; people = {}; groups = {}; outbox = []; backups = {};
+  try { pending = {}; outgoing = {}; } catch (_) {}
+  me = null;
+}
+function finishLogin(acc, user) {
+  save('keys', acc.keys);
+  account = { user, bk: acc.bk, restore: Date.now() };
+  save('account', account);
+  if (!me || me.id !== acc.id) {
+    me = { id: acc.id, name: user, avatar: null, banner: null, bannerColor: '#1c1c20', accent: '#d8d8de', bio: '', customStatus: '', status: 'online', since: Date.now(), restorePending: true };
+    save('me', me);
+  }
+}
+async function finishRegister(acc, user, name) {
+  if (me && me.id && me.id !== acc.id) {
+    // Umzug: altes Profil unterschreibt, dass es jetzt das neue Konto ist
+    const old = me.id, oldKeys = load('keys', null);
+    if (oldKeys && oldKeys.spriv) {
+      try {
+        const k = await crypto.subtle.importKey('jwk', oldKeys.spriv, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+        const ts = Date.now();
+        const sig = b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k, te(`zynk-moved-v1|${old}|${acc.id}|${ts}`)));
+        save('movecert', { from: old, to: acc.id, ts, sig });
+      } catch (_) {}
+    }
+    for (const g of Object.values(groups)) {
+      g.members = g.members.map((x) => (x === old ? acc.id : x));
+      if (g.owner === old) g.owner = acc.id;
+    }
+    save('groups', groups);
+    me.id = acc.id;
+  } else if (!me || !me.id) {
+    me = { id: acc.id, name: name || user, avatar: null, banner: null, bannerColor: '#1c1c20', accent: '#d8d8de', bio: '', customStatus: '', status: 'online', since: Date.now() };
+  }
+  save('me', me);
+  save('keys', acc.keys);
+  account = { user, bk: acc.bk, restore: Date.now() };
+  save('account', account);
+}
+function sendMoveNotices() {
+  const mc = load('movecert', null);
+  if (!mc || mc.to !== me.id) return;
+  for (const id of Object.keys(friends)) queue(id, Object.assign({ t: 'moved', id: 'mv-' + mc.ts + '-' + id.slice(-4) }, mc));
+}
+async function onMoved(N, m) {
+  const O = m.from;
+  if (typeof O !== 'string' || m.to !== N || O === N || !friends[O] || !people[O] || !people[O].sk) return;
+  if (!(await verifyText(people[O].sk, `zynk-moved-v1|${O}|${N}|${m.ts}`, m.sig))) return;
+  const name = people[O].name;
+  friends[N] = friends[O]; delete friends[O];
+  const np = people[N] || {};
+  people[N] = Object.assign({}, people[O], np.sk ? { sk: np.sk, ek: np.ek } : {}, { id: N, verified: false });
+  delete people[O];
+  const oc = DB['chat:dm:' + O];
+  if (oc) { DB['chat:dm:' + N] = (DB['chat:dm:' + N] || []).concat(oc); save('chat:dm:' + N, DB['chat:dm:' + N]); save('chat:dm:' + O, null); delete DB['chat:dm:' + O]; }
+  for (const g of Object.values(groups)) { g.members = g.members.map((x) => (x === O ? N : x)); if (g.owner === O) g.owner = N; }
+  for (const e of outbox) if (e.to === O) e.to = N;
+  if (view.type === 'dm' && view.peer === O) view.peer = N;
+  delete secAlerts[O]; save('secalerts', secAlerts);
+  save('friends', friends); save('people', people); save('groups', groups); save('outbox', outbox);
+  peopleVer++;
+  renderAll();
+  toast(`${name} hat jetzt ein Zynk-Konto – alles wurde übernommen`, 'ok');
+}
+// ---------- Verschlüsseltes Backup bei Freunden ----------
+let bkAes = null, bkBlob = null, bkHash = '';
+const bkSentTo = new Set();
+async function bkKey() {
+  if (!account || !account.bk) return null;
+  if (!bkAes) bkAes = await crypto.subtle.importKey('raw', unb64(account.bk), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return bkAes;
+}
+function backupData() {
+  const pp = {};
+  for (const id of Object.keys(friends)) { const p = people[id]; if (p) pp[id] = { id, name: p.name, sk: p.sk || null, ek: p.ek || null }; }
+  return {
+    v: 1,
+    me: { name: me.name, bio: me.bio, avatar: me.avatar, bannerColor: me.bannerColor, accent: me.accent, customStatus: me.customStatus, nameFx: me.nameFx || null, profileFx: me.profileFx || null },
+    friends, people: pp, groups
+  };
+}
+async function pushBackup() {
+  if (!account || !me || me.restorePending) return;
+  const k = await bkKey();
+  if (!k) return;
+  let data = backupData();
+  let json = JSON.stringify(data);
+  if (json.length > 420000) { data.me.avatar = null; json = JSON.stringify(data); }
+  if (json.length > 420000) return;
+  const h = hashStr(json);
+  if (h !== bkHash) {
+    bkHash = h; bkSentTo.clear();
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te('zynk-backup|' + me.id) }, k, te(json));
+    bkBlob = { iv: b64(iv), ct: b64(ct), ts: Date.now() };
+  }
+  for (const id of Object.keys(friends)) {
+    if (bkSentTo.has(id) || !isConnected(id)) continue;
+    const st = authState.get(id);
+    if (st !== 'ok' && st !== 'legacy') continue;
+    if (send(id, Object.assign({ t: 'bk-put' }, bkBlob))) bkSentTo.add(id);
+  }
+}
+setInterval(() => { pushBackup().catch(() => {}); }, 15000);
+function onBackupPut(from, m) {
+  if (!friends[from] || typeof m.ct !== 'string' || typeof m.iv !== 'string' || m.ct.length > 620000) return;
+  backups[from] = { iv: m.iv, ct: m.ct, ts: Math.min(Number(m.ts) || Date.now(), Date.now()) };
+  save('backups', backups);
+}
+function onBackupGet(from) { const b = backups[from]; if (b) send(from, Object.assign({ t: 'bk' }, b)); }
+function wantRestore() { return !!(account && account.restore && Date.now() - account.restore < 7 * 864e5); }
+async function onBackup(from, m) {
+  if (!wantRestore()) return;
+  const k = await bkKey();
+  if (!k) return;
+  let d;
+  try { d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(m.iv), additionalData: te('zynk-backup|' + me.id) }, k, unb64(m.ct)))); } catch (_) { return; }
+  if (!d || d.v !== 1) return;
+  let added = 0;
+  for (const [id, f] of Object.entries(d.friends || {})) {
+    if (id === me.id || !/^zynk-[a-z0-9]{6,24}$/.test(id)) continue;
+    if (!friends[id]) { friends[id] = { since: Number(f && f.since) || Date.now() }; added++; }
+    const bp = (d.people || {})[id];
+    if (bp && !people[id]) people[id] = { id, name: str(bp.name, 32) || 'Freund', sk: bp.sk || null, ek: bp.ek || null, status: 'offline', since: Date.now() };
+    connectTo(id);
+  }
+  for (const [gid, g] of Object.entries(d.groups || {})) if (!groups[gid] && g && Array.isArray(g.members)) groups[gid] = g;
+  if (me.restorePending && d.me) {
+    for (const key of ['name', 'bio', 'avatar', 'bannerColor', 'accent', 'customStatus', 'nameFx', 'profileFx']) if (d.me[key] != null) me[key] = d.me[key];
+    delete me.restorePending;
+    save('me', me);
+    broadcastProfile();
+  }
+  save('friends', friends); save('people', people); save('groups', groups);
+  peopleVer++;
+  renderAll();
+  if (added) toast(`Konto wiederhergestellt: ${added} ${added === 1 ? 'Freund' : 'Freunde'} sind zurück`, 'ok');
+}
+function logout() {
+  confirmBox('Abmelden?', 'Deine Daten werden von diesem PC gelöscht. Freunde, Server und Profil holst du dir zurück, wenn du dich wieder anmeldest. Chats bleiben nur bei deinen Freunden.', 'Abmelden').then((ok) => {
+    if (!ok) return;
+    try { if (room) leaveRoom(true); } catch (_) {}
+    try { peer && peer.destroy(); } catch (_) {}
+    wipeLocal();
+    save('account', null);
+    setTimeout(() => location.reload(), 150);
+  });
+}
+
+// =====================================================================
+//  2.6: Beta-Keys – ohne gültigen Key startet Zynk nicht
+// =====================================================================
+const KEY_HASHES = window.ZYNK_KEY_HASHES || [];
+let license = load('license', null); // { kid, h, ts }
+let keyTries = 0, keyBlockUntil = 0;
+function normKey(s) {
+  let k = String(s || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+  if (k.startsWith('ZYNK')) k = k.slice(4);
+  return k.replace(/O/g, '0').replace(/[IL]/g, '1').replace(/U/g, 'V');
+}
+async function keyHash(raw) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te('zynk-key-v1|' + raw)));
+  return Array.from(h.slice(0, 8)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function revokedKids() {
+  const r = new Set();
+  for (const o of ownerCmds) {
+    const c = parsedCmd(o);
+    if (c.type === 'revoke' && Number.isInteger(c.kid)) r.add(c.kid);
+    if (c.type === 'unrevoke') r.delete(c.kid);
+  }
+  return r;
+}
+function licenseValid() {
+  if (isOwner()) return true;
+  if (!license || !Number.isInteger(license.kid)) return false;
+  if (KEY_HASHES[license.kid - 1] !== license.h) return false;
+  return !revokedKids().has(license.kid);
+}
+const DISCORD_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M20.3 4.4A19.6 19.6 0 0 0 15.4 3l-.6 1.3a18.2 18.2 0 0 0-5.6 0L8.6 3a19.5 19.5 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18a19.8 19.8 0 0 0 6 3l1.3-2a12.8 12.8 0 0 1-2-1l.5-.4a14 14 0 0 0 12.2 0l.5.4-2 1 1.3 2a19.7 19.7 0 0 0 6-3c.5-5.1-.8-9.6-3.6-13.6zM8 15.3c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.5 8 10.5s2.2 1.1 2.2 2.4-1 2.4-2.2 2.4zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4z"/></svg>';
+function showKeyGate(reason) {
+  return new Promise((resolve) => {
+    let el = $('#key-gate');
+    if (!el) { el = document.createElement('div'); el.id = 'key-gate'; document.body.appendChild(el); }
+    el.innerHTML = `<div class="kg-bg"></div>
+      <div class="kg-card">
+        <div class="kg-logo">${LOGO(64)}</div>
+        <span class="kg-pill"><i></i>GESCHLOSSENE BETA</span>
+        <h1>Willkommen bei Zynk</h1>
+        <p>${reason ? esc(reason) : 'Zynk ist noch nicht öffentlich. Du brauchst einen Beta-Key – den bekommst du auf unserem Discord.'}</p>
+        <form class="kg-form" data-kg>
+          <input id="kg-input" placeholder="ZYNK-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" maxlength="24">
+          <button class="btn primary" type="submit">${I('lock', 16)} Freischalten</button>
+        </form>
+        <div class="kg-err" id="kg-err"></div>
+        <button class="btn kg-dc" type="button" data-kg-dc>${DISCORD_SVG} Key auf Discord holen</button>
+        <small class="kg-foot">powered by Siad &amp; Anton · <a href="#" data-kg-owner>Owner-Schlüssel importieren</a></small>
+      </div>`;
+    const inp = el.querySelector('#kg-input'), err = el.querySelector('#kg-err'), card = el.querySelector('.kg-card');
+    const done = () => { card.classList.add('ok'); setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 450); resolve(); }, 550); };
+    inp.addEventListener('input', () => {
+      const k = normKey(inp.value).slice(0, 12);
+      const f = k.length ? 'ZYNK-' + [k.slice(0, 4), k.slice(4, 8), k.slice(8, 12)].filter(Boolean).join('-') : '';
+      if (inp.value !== f) inp.value = f;
+      err.textContent = '';
+    });
+    el.querySelector('[data-kg]').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (Date.now() < keyBlockUntil) { err.textContent = `Zu viele Versuche – warte ${Math.ceil((keyBlockUntil - Date.now()) / 1000)} Sekunden`; return; }
+      const raw = normKey(inp.value);
+      if (raw.length !== 12) { err.textContent = 'Ein Key sieht so aus: ZYNK-XXXX-XXXX-XXXX'; return; }
+      const h = await keyHash(raw);
+      const idx = KEY_HASHES.indexOf(h);
+      if (idx < 0) {
+        if (++keyTries >= 5) { keyBlockUntil = Date.now() + 30000; keyTries = 0; }
+        err.textContent = 'Dieser Key ist ungültig';
+        card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+        return;
+      }
+      if (revokedKids().has(idx + 1)) { err.textContent = 'Dieser Key wurde gesperrt'; return; }
+      license = { kid: idx + 1, h, ts: Date.now() };
+      save('license', license);
+      done();
+    });
+    el.querySelector('[data-kg-dc]').addEventListener('click', () => window.api.openExternal('https://discord.gg/nc2nRV8j4'));
+    el.querySelector('[data-kg-owner]').addEventListener('click', async (e) => {
+      e.preventDefault();
+      if (await importOwnerKey()) done();
+    });
+    setTimeout(() => inp.focus(), 60);
+  });
+}
+function checkLicenseRevoked() {
+  if (isOwner() || !license) return;
+  if (revokedKids().has(license.kid)) {
+    license = null; save('license', null);
+    try { if (room) leaveRoom(true); } catch (_) {}
+    try { peer && peer.destroy(); } catch (_) {}
+    showKeyGate('Dein Key wurde vom Zynk-Team gesperrt. Hol dir auf dem Discord einen neuen.').then(() => location.reload());
+  }
+}
+async function loadOwnerKeyEarly() {
+  try { ownerVerifyKey = await crypto.subtle.importKey('jwk', OWNER_PUB, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']); } catch (_) {}
+  const k = load('ownerkey', null);
+  if (k) { try { ownerPriv = await crypto.subtle.importKey('jwk', k, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']); } catch (_) {} }
+}
+// Startreihenfolge: Key prüfen → Anmelden → App starten
+async function startup() {
+  await loadOwnerKeyEarly();
+  if (!licenseValid()) await showKeyGate();
+  if (!account || !me || !me.id) await showAuth();
+  boot();
+  setTimeout(sendMoveNotices, 4000);
+}
+
+// =====================================================================
 //  Start
 // =====================================================================
 let booted = false;
@@ -4850,5 +5228,4 @@ function boot() {
 
 try { $('.brand-logo').innerHTML = LOGO(22); } catch (_) {}
 try { applyBackground(); } catch (e) { console.warn('Hintergrund', e); }
-if (me && me.id) boot();
-else onboarding();
+startup();
